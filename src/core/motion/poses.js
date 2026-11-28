@@ -296,6 +296,13 @@ export const POSE_TABLE = {
 /** 动作表的别名（有些地方习惯叫 ACTIONS）。 */
 export const ACTIONS = POSE_TABLE
 
+/**
+ * 所有动作名（冻结数组）——接线方的契约清单。
+ * 等价于 listPoses()，但是个稳定的数组常量，方便 import 后直接用。
+ * 覆盖 brain 的 11 个动作 + punch + surprised（另有 run 作为 walk 的加速变体）。
+ */
+export const MOTION_ACTIONS = Object.freeze(Object.keys(POSE_TABLE))
+
 /** 名字 → 帧率。 */
 export const ACTION_FPS = Object.fromEntries(
   Object.entries(POSE_TABLE).map(([name, a]) => [name, a.fps]),

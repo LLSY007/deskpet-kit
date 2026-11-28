@@ -407,6 +407,15 @@
     var [menu, setMenu] = React.useState(null)
     // 退出确认：true = 正在问"确定要下线吗"。手滑点错菜单不该直接把人赶走。
     var [quitAsk, setQuitAsk] = React.useState(false)
+    // 像素小人的两个动作信号（与 client.js 的 PetOverlay 语义一致）：
+    //   dragging=true → 播走路动作；poke 变化 → 播一次性扑击动作。
+    // 必须是 React state：闭包局部变量改了不会触发重渲染，动画永远接不到。
+    var [dragging, setDragging] = React.useState(false)
+    var [poke, setPoke] = React.useState(0)
+    // 动作帧：refreshPixelAppearance() 异步拼帧后存进 state，force() 让画面重渲染。
+    // 绝不在这里 import src/core/**（file:// 下 Chromium 拦 ESM）—— 只走 client.js
+    // 已经暴露的 internals.getPixelAppearance()/refreshPixelAppearance()。
+    var [pixelClips, setPixelClips] = React.useState(null)
     var bubbleUntil = React.useRef(0)
     var prevBubbleAt = React.useRef(null)
     var pollRef = React.useRef(null)
@@ -434,7 +443,16 @@
     // 轮询 state
     React.useEffect(function () {
       poll()
-      if (internals.refreshPixelAppearance) void internals.refreshPixelAppearance().then(force)
+      if (internals.refreshPixelAppearance) {
+        void internals.refreshPixelAppearance().then(function () {
+          // 拼帧是异步的：刷新完再从 internals 取 clips 存进 state，
+          // 这样 PixelPet 才会从静态图切到 canvas 播放器。
+          setPixelClips(internals.getPixelAppearance?.()?.clips ?? null)
+          force()
+        })
+      } else if (internals.getPixelAppearance) {
+        setPixelClips(internals.getPixelAppearance()?.clips ?? null)
+      }
       var timer = setInterval(function () { pollRef.current() }, POLL_MS)
       var ticker = setInterval(force, 1000) // 气泡到期需要重渲染
       return function () { clearInterval(timer); clearInterval(ticker) }
@@ -457,17 +475,24 @@
     var name = s.name || '桌宠'
 
     // 点击 vs 拖拽：位移超过 4px 算拖拽（移动整个窗口），原地抬起算点击（切输入框）。
+    // moved 是本次手势内的局部标志（决定是否移动窗口/切输入框）；dragging/poke
+    // 是 React state，驱动像素小人播走路/扑击动作 —— 必须用 state，改闭包变量
+    // 不会触发重渲染，播放器看不到变化。
     function onMouseDown(e) {
       e.preventDefault()
       var startX = e.screenX
       var startY = e.screenY
       var moved = false
       var moveBy = window.__DESKPET__ && window.__DESKPET__.moveBy
+      setDragging(false)
 
       function move(ev) {
         var dx = ev.screenX - startX
         var dy = ev.screenY - startY
-        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true
+        if (!moved && (Math.abs(dx) > 4 || Math.abs(dy) > 4)) {
+          moved = true
+          setDragging(true)
+        }
         if (moved && moveBy) moveBy(dx, dy)
         // 用最新点做基准，避免累积误差
         if (moved) { startX = ev.screenX; startY = ev.screenY }
@@ -475,7 +500,12 @@
       function up() {
         window.removeEventListener('mousemove', move)
         window.removeEventListener('mouseup', up)
-        if (!moved) setChatOpen(function (o) { return !o })
+        setDragging(false)
+        if (!moved) {
+          // 原地抬起 = 点一下：切输入框，并让像素小人播一次扑击。
+          setPoke(function (n) { return n + 1 })
+          setChatOpen(function (o) { return !o })
+        }
       }
       window.addEventListener('mousemove', move)
       window.addEventListener('mouseup', up)
@@ -700,10 +730,18 @@
       // 桌宠只有像素小人这一种形态
       h(PixelPet, {
         image: internals.getPixelAppearance?.()?.image,
+        // 有动作帧就走 canvas 播放器；没有就回退静态图（旧宿主/旧存档）。
+        clips: pixelClips,
         skin: s.pixelSkin || '#f2c994',
         hair: s.pixelHair || '#6b4226',
         cloth: s.pixelCloth || SV.grass,
         size: 96,
+        mood: mood,
+        dragging: dragging,
+        poke: poke,
+        // 服务端下发的动作（/deskpet/state 的 action 字段）；缺失传 null，
+        // 播放器回落到情绪规则。
+        action: s.action ?? null,
         onMouseDown: onMouseDown,
         onContextMenu: openContextMenu,
         title: name,

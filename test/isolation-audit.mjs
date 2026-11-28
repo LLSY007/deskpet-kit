@@ -47,7 +47,10 @@ const quiet = { log() {}, warn() {}, error() {}, debug() {}, info() {} }
 // 扫描工具
 // ───────────────────────────────────────────────────────────────
 
-const SKIP_DIRS = new Set(['node_modules', 'vendor', '.git', 'dist', 'out'])
+// assets/ 是下载的第三方静态素材（美术/字体/音效/特效代码样本），不是共享内核代码。
+// B4 的红线是「桌宠内核不发外部请求」，素材里的出处署名 URL（如 pixelfx 注释里的
+// www.spritefusion.com）给人看的，不是请求；与 vendor/dist/node_modules 同类跳过。
+const SKIP_DIRS = new Set(['node_modules', 'vendor', '.git', 'dist', 'out', 'assets'])
 const CODE_EXT = new Set(['.js', '.mjs', '.cjs', '.html', '.json'])
 
 function walk(dir, out = []) {

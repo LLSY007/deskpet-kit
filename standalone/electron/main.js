@@ -54,6 +54,13 @@ let dictationProc = null
 /** @type {string | null} 实际生效的 BASE_URL，window 起来前必须已确定 */
 let baseUrl = null
 let shuttingDown = false
+/**
+ * 自主漫游控制器（standalone/electron/roam-window.js）。
+ * 漫游是增强项：启动失败不能影响桌宠主体，所以全程 try/catch 兜住。
+ * 所有"暂停原因"用 reason 标记，谁暂停谁恢复，互不覆盖错乱。
+ * @type {{roam:object, controller:object, stop:() => void} | null}
+ */
+let roaming = null
 
 const log = (msg) => console.log(msg)
 const warn = (msg) => console.error(msg)
@@ -187,7 +194,78 @@ function createWindow() {
   // 比普通窗口高一层，免得被编辑器全屏盖住（DSH 主窗口就是全屏的）。
   win.setAlwaysOnTop(true, 'floating')
   win.loadFile(path.join(__dirname, 'renderer.html'))
-  win.on('closed', () => { win = null; petBounds = null })
+  win.on('closed', () => {
+    // 窗口没了定时器别空转：显式停掉漫游，避免悬挂 setInterval。
+    stopRoaming()
+    win = null
+    petBounds = null
+  })
+}
+
+// ── 自主漫游：主进程只做编排，坐标计算全在 roam-window.js / roam.js ──────
+//
+// 接线原则（见 docs/自主漫游-实现说明.md）：所有"暂停原因"用 reason 标记，
+// 谁暂停谁恢复；漫游是增强项，任何一步失败都不能影响桌宠主体（全程 try/catch）。
+
+/** 停掉漫游并清句柄，幂等。 */
+function stopRoaming() {
+  if (!roaming) return
+  try { roaming.stop() } catch (error) { warn(`[deskpet] 停漫游失败：${error?.message ?? error}`) }
+  roaming = null
+}
+
+/**
+ * 把漫游的当前建议动作 / 状态 / 朝向推给渲染层。
+ * 这是"建议式"联动：roam 不碰 DOM，渲染层拿到后可以切帧，也可以忽略。
+ */
+function pushRoamState() {
+  if (!roaming || !roaming.roam || !win || win.isDestroyed()) return
+  try {
+    const roam = roaming.roam
+    win.webContents.send('deskpet:roam-anim', {
+      animation: roam.suggestedAnimation,
+      state: roam.state,
+      facing: roam.facing,
+      position: roam.position,
+    })
+  } catch (error) {
+    warn(`[deskpet] 推漫游状态失败：${error?.message ?? error}`)
+  }
+}
+
+/**
+ * 动态载入 roam-window.js（CJS；它内部再用 import() 装 ESM 的 roam.js）并启动。
+ * createWindow() 成功之后再调，确保 win 已就绪、初始位置能作为 home。
+ */
+async function startRoamingDriver() {
+  if (roaming || shuttingDown || !win || win.isDestroyed()) return
+  const modulePath = path.join(__dirname, 'roam-window.js')
+  const mod = await import(pathToFileURL(modulePath).href)
+  // 动态 import 一个 CJS 文件时，exports 挂在 mod.default 上（Node 实测）；
+  // 同时也兼容 ESM 风格的具名导出，避免将来 roam-window.js 改成 ESM 时这里断掉。
+  const source = mod.startRoaming ? mod : (mod.default || {})
+  const startRoaming = source.startRoaming || (source.default && source.default.startRoaming)
+  if (typeof startRoaming !== 'function') throw new Error('roam-window.js 没有导出 startRoaming')
+  const bounds = typeof win.getBounds === 'function' ? win.getBounds() : null
+  roaming = await startRoaming({
+    window: win,
+    screen,
+    onPause: (reason) => log(`[deskpet] 漫游暂停：${reason}`),
+    onResume: () => pushRoamState(),
+    roamOptions: {
+      bounds: screen.getPrimaryDisplay().workArea,
+      size: { width: WIN_W, height: WIN_H },
+      position: bounds ? { x: bounds.x, y: bounds.y } : undefined,
+      seed: 20261128,
+      // 状态变了 / 撞边翻朝向了 / 外部喂了动作名：推一帧建议给渲染层。
+      onStateChange: () => pushRoamState(),
+      onEvent: (evt) => {
+        if (evt.type === 'bounce' || evt.type === 'set-animation') pushRoamState()
+      },
+    },
+  })
+  pushRoamState()
+  log('[deskpet] 自主漫游已启动')
 }
 
 function registerIpc() {
@@ -220,6 +298,46 @@ function registerIpc() {
     if (!Number.isFinite(dx) || !Number.isFinite(dy)) return
     const [x, y] = win.getPosition()
     win.setPosition(Math.round(x + dx), Math.round(y + dy))
+    // 告诉漫游控制器"用户在拖"：它立刻 pause('user-drag') 并设安静期，
+    // 不会跟用户抢位置；轮询 getBounds 兜底即使漏了这条通知也不会被抢。
+    // 把实际落点一并发给渲染层，方便它把位置画到正确的地方 / 调试。
+    if (roaming?.controller) {
+      try { roaming.controller.notifyUserDrag() } catch (error) { warn(`[deskpet] 漫游拖拽通知失败：${error?.message ?? error}`) }
+      pushRoamState()
+    }
+  })
+
+  // 漫游控制（开关 / 散步一次 / 读状态）：渲染层的可选增强入口。
+  // 永远返回可克隆的纯数据，sender 必须是本窗口，失败不影响桌宠主体。
+  ipcMain.handle('deskpet:roam-control', (event, action = 'status') => {
+    if (!win || win.isDestroyed() || event.sender !== win.webContents) return null
+    switch (action) {
+      case 'status':
+        return roaming
+          ? {
+              running: !!roaming.controller?.running,
+              paused: !!roaming.controller?.paused,
+              pauseReason: roaming.controller?.pauseReason ?? null,
+              state: roaming.roam?.state ?? null,
+              facing: roaming.roam?.facing ?? null,
+              position: roaming.roam?.position ?? null,
+            }
+          : { running: false, paused: false, pauseReason: null }
+      case 'pause':
+        roaming?.controller?.pause('external')
+        return true
+      case 'resume':
+        roaming?.controller?.resume('external')
+        return true
+      case 'wander':
+        roaming?.roam?.requestWander && roaming.roam.requestWander()
+        return true
+      case 'stop':
+        stopRoaming()
+        return true
+      default:
+        return false
+    }
   })
 
   ipcMain.handle('deskpet:dictation:start', (_event) => startDictation())
@@ -228,6 +346,11 @@ function registerIpc() {
 
   ipcMain.handle('deskpet:workshop', (event, open) => {
     if (!win || win.isDestroyed() || event.sender !== win.webContents || typeof open !== 'boolean') return false
+    // 设置面板切换尺寸期间暂停漫游，避免按 260×300 算出来的 region 在放大后失效。
+    if (roaming?.controller) {
+      if (open) roaming.controller.pause('workshop')
+      else roaming.controller.resume('workshop')
+    }
     if (open && !petBounds) {
       const bounds = win.getBounds()
       const area = screen.getDisplayMatching(bounds).workArea
@@ -262,6 +385,9 @@ function registerIpc() {
   ipcMain.handle('deskpet:hide', (event) => {
     if (!win || win.isDestroyed() || event.sender !== win.webContents) return false
     win.hide()
+    // 收起时暂停漫游：窗口不可见时定时器空转没意义。
+    // 用 reason 标记，showPet() 里按同一个 reason 恢复，互不覆盖。
+    roaming?.controller?.pause('hidden')
     // 收起不是关掉：进程还活着，菜单栏图标（或再点一次 app 图标）能叫醒它。
     log('[deskpet] 右键「收起」：窗口藏起来了（进程还在，菜单栏图标能叫醒它）')
     return true
@@ -421,7 +547,11 @@ function showPet() {
     return
   }
   if (win.isMinimized()) win.restore()
-  if (!win.isVisible()) win.show()
+  if (!win.isVisible()) {
+    win.show()
+    // 和 deskpet:hide 里的 pause('hidden') 配对；没有 roaming 时是空操作。
+    roaming?.controller?.resume('hidden')
+  }
   win.focus()
 }
 
@@ -525,6 +655,8 @@ async function shutdown() {
     mockProc = null
   }
   cancelDictation()
+  // 漫游定时器也是资源：退出前先停掉，别让 setInterval 悬挂到进程退出。
+  stopRoaming()
   if (runtime) {
     try {
       await runtime.close()
@@ -550,6 +682,15 @@ app.whenReady().then(async () => {
   // 而 resolveBaseUrl 失败也只是少了界面，不该连"能关掉它"都没有。
   createTray()
   createWindow()
+
+  // createWindow() 成功后才启动漫游：win 已就绪，初始位置能作为 home。
+  // 动态 import 是异步的，用 try/catch 兜住——漫游失败绝不影响桌宠主体。
+  try {
+    await startRoamingDriver()
+  } catch (error) {
+    roaming = null
+    warn(`[deskpet] 漫游启动失败，桌宠仍可手动拖动：${error?.message ?? error}`)
+  }
 
   // 点 dock 图标（macOS）时窗口已经被关了就再开一个。
   app.on('activate', () => { showPet() })

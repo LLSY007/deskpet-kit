@@ -66,6 +66,7 @@ const DRAG_EPSILON_PX = 1
  *        { getAllDisplays(), getDisplayMatching(rect), getDisplayNearestPoint(point) }
  * @param {object} [options.timer]    { setInterval(fn, ms), clearInterval(id), now?() }
  * @param {(reason:string) => void} [options.onPause] 控制器决定暂停时的回调（给宿主上报用）
+ * @param {(reason:string) => void} [options.onResume] 控制器恢复时的回调（给宿主上报用）
  * @param {number} [options.tickMs]   刷新间隔
  * @param {number} [options.userGraceMs] 用户拖动之后安静多久
  * @param {boolean} [options.enablePeekOverhang] 探头时是否把窗口真的探出屏幕外
@@ -79,11 +80,19 @@ function createRoamController(options = {}) {
   const win = options.window
   const screenApi = options.screen || null
   const timer = options.timer || {
-    setInterval: (fn, ms) => setInterval(fn, ms),
+    // unref()：脱离 Node/Electron 的"还有定时器就别退出"计数。真实 Electron 里
+    // 窗口本身会让进程活着，定时器照常触发；脱机测试里没有窗口，定时器就不该
+    // 把测试进程挂住（standalone-exit.test.mjs 用假 electron 加载 main.js 就踩到过）。
+    setInterval: (fn, ms) => {
+      const id = setInterval(fn, ms)
+      if (id && typeof id.unref === 'function') id.unref()
+      return id
+    },
     clearInterval: (id) => clearInterval(id),
     now: () => Date.now(),
   }
   const onPause = typeof options.onPause === 'function' ? options.onPause : () => {}
+  const onResume = typeof options.onResume === 'function' ? options.onResume : () => {}
   const tickMs = Number.isFinite(options.tickMs) && options.tickMs > 0 ? options.tickMs : DEFAULT_TICK_MS
   const userGraceMs = Number.isFinite(options.userGraceMs) ? options.userGraceMs : 2500
   const enablePeekOverhang = options.enablePeekOverhang !== false
@@ -164,6 +173,7 @@ function createRoamController(options = {}) {
     paused = false
     pauseReason = null
     roam.resume && roam.resume(reason)
+    onResume(reason)
   }
 
   /**
@@ -230,12 +240,16 @@ function createRoamController(options = {}) {
       }
     }
 
-    // 2) 用户拖动后的安静期还没过 ⇒ 什么都不做
-    if (paused && pauseReason === 'user-move' && t < quietUntil) {
+    // 2) 用户拖动后的安静期还没过 ⇒ 什么都不做。
+    // 两种拖拽来源都要走这条：notifyUserDrag()（IPC 精确通知）打的是 'user-drag'，
+    // getBounds 轮询兜底打的是 'user-move'。以前只给 'user-move' 自动恢复，
+    // 走 IPC 通知的那条会永远停在 paused —— 这里把两种原因一起收口。
+    const dragPause = pauseReason === 'user-move' || pauseReason === 'user-drag'
+    if (paused && dragPause && t < quietUntil) {
       stats.skipped += 1
       return
     }
-    if (paused && pauseReason === 'user-move') {
+    if (paused && dragPause && quietUntil > 0) {
       resume('idle')
     }
 
@@ -312,11 +326,37 @@ function createRoamController(options = {}) {
  * @param {object} [options.roamOptions] createRoamer 的参数
  * @returns {Promise<{controller:object, roam:object, stop:() => void}>}
  */
+/**
+ * 追加一个纯逻辑模块的候选路径。缺省先找仓库内的
+ * `<repo>/src/core/roam/roam.js`（开发时），再找与 roam-window.js 同目录的
+ * `roam.js`（独立版打包时把纯逻辑拷过来），都找不到才回退到缺省路径让 import 报错。
+ * 这样打包后的独立桌宠不会有"开发机上好好的、用户机上漫游静默失效"的坑。
+ */
+function roamModuleCandidates(explicit) {
+  if (explicit) return [explicit]
+  const inRepo = path.join(__dirname, '..', '..', 'src', 'core', 'roam', 'roam.js')
+  const bundled = path.join(__dirname, 'roam.js')
+  return [inRepo, bundled]
+}
+
 async function startRoaming(options = {}) {
-  const modulePath =
-    options.roamModulePath || path.join(__dirname, '..', '..', 'src', 'core', 'roam', 'roam.js')
-  const mod = await import(pathToFileURL(modulePath).href)
-  const createRoamer = mod.createRoamer || (mod.default && mod.default.createRoamer) || mod.default
+  let mod = null
+  let createRoamer = null
+  let lastError = null
+  for (const modulePath of roamModuleCandidates(options.roamModulePath)) {
+    try {
+      mod = await import(pathToFileURL(modulePath).href)
+      createRoamer = mod.createRoamer || (mod.default && mod.default.createRoamer) || mod.default
+      if (typeof createRoamer === 'function') break
+      mod = null
+      createRoamer = null
+    } catch (error) {
+      lastError = error
+    }
+  }
+  if (typeof createRoamer !== 'function') {
+    throw lastError || new Error('startRoaming: 找不到 createRoamer（roam.js 模块路径不对）')
+  }
   const roam = createRoamer(options.roamOptions || {})
   const controller = createRoamController({ ...options, roam })
   controller.start()
@@ -329,4 +369,10 @@ async function startRoaming(options = {}) {
   }
 }
 
-module.exports = { createRoamController, startRoaming, DEFAULT_TICK_MS, MAX_DT_MS }
+module.exports = {
+  createRoamController,
+  startRoaming,
+  roamModuleCandidates,
+  DEFAULT_TICK_MS,
+  MAX_DT_MS,
+}

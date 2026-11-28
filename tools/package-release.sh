@@ -67,7 +67,7 @@ cp -R "$ROOT/locale" "$APPDIR/locale"
 cp -R "$ROOT/src" "$APPDIR/src"
 
 mkdir -p "$APPDIR/standalone/electron" "$APPDIR/standalone/runtime"
-for f in main.js preload.js renderer.js renderer.html runtime-host.mjs start.mjs mock-server.mjs run.sh README.md 用户安装说明.md package.json; do
+for f in main.js preload.js renderer.js renderer.html roam-window.js runtime-host.mjs start.mjs mock-server.mjs run.sh README.md 用户安装说明.md package.json; do
   cp "$ROOT/standalone/electron/$f" "$APPDIR/standalone/electron/$f"
 done
 cp "$ROOT/standalone/electron/启动桌宠.command" "$APPDIR/standalone/electron/启动桌宠.command"

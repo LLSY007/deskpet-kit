@@ -29,6 +29,12 @@
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
+// visemes.js 只依赖 cjk-visemes.js，不会反向 import 本文件，静态引入无循环。
+// 旧版这里靠 globalThis.__DSH_EXPRESSION_VISEMES__ 惰性注入，没人注入时
+// 字符串口型会被 applyViseme() 静默丢掉；直接 import 后 solveExpression({viseme:'aa'})
+// 才能按设计生效。
+import { visemePixels as _visemePixels, VISEME_PIXELS as _VISEME_PIXELS, VISEME_SHAPES as _VISEME_SHAPES } from './visemes.js'
+
 /** 表情档位（与 src/core/emotion.js 的 moodKey() 六个取值完全一致）。 */
 export const EXPRESSION_NAMES = Object.freeze([
   'neutral', 'happy', 'excited', 'down', 'tired', 'hurt',
@@ -392,16 +398,13 @@ export function applyViseme(params, viseme, level = 1) {
   return params
 }
 
-// 避免 visemes.js ↔ expression.js 的静态循环：运行时惰性取。
-let _visemeModule = null
+// visemes.js → expression.js 无静态循环，直接返回真实模块。
 function visemeModule() {
-  if (_visemeModule === null) {
-    try {
-      // eslint-disable-next-line no-undef
-      _visemeModule = globalThis.__DSH_EXPRESSION_VISEMES__ || null
-    } catch { _visemeModule = null }
+  return {
+    visemePixels: _visemePixels,
+    VISEME_PIXELS: _VISEME_PIXELS,
+    VISEME_SHAPES: _VISEME_SHAPES,
   }
-  return _visemeModule
 }
 
 /**

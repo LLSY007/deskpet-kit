@@ -35,6 +35,10 @@
 | 像素素材（已落地） | `JaiGod/rpg-pixel-pack`（素材 CC0 / 代码 MIT） | 180 张分层素材、色板 ramp 体系 |
 | 像素动作帧（已落地） | `JaiGod/rpg-pixel-pack` 动作表（素材 CC0） | 精灵表 18 行动画表 → idle/walk/attack/hurt 四组帧 + 程序化眨眼（见 `docs/像素动作-实现说明.md`）|
 | 自主行为引擎 `src/core/autonomy/`（已落地） | `lizhuangCoding/dsh-chicken-pet`（MIT） | 加权行为池掷骰、`Clock` 注入、一次性模式期间不掷骰、`liveliness` 当权重缩放因子用（见 `src/core/autonomy/README.md`）|
+| 骨架动作 `src/core/motion/`（已落地） | `patch-gg/pixelfx`（MIT，含 Sprite Fusion / hollow-crown 衍生） | 3D 骨架 IK 求解、定长骨骼、12fps 关键帧步进、出招节奏；按 32×32 比例与可注入调色板重写（见 `src/core/motion/README.md`）|
+| 表情与口型 `src/core/expression/`（已落地） | `mozillazg/pinyin-data`（MIT）+ `openFACS`（MIT）+ `my-neuro`（MIT） | 汉字→声母/韵母→viseme 表、18 个 FACS AU 强度向量、AU→像素参数管线（见 `src/core/expression/README.md`）|
+| 桌面漫游 `src/core/roam/`（已落地） | `chrislitality-svg/PixelPal`（MIT）+ `Sunwood-ai-labs/desktop-pet-mitarashi`（MIT） | 加权漫游目标选择、边界反弹+探头、速度曲线、确定性随机源（见 `docs/自主漫游-实现说明.md`）|
+| 能力对齐层（已落地） | 思路借鉴 `pixijs/pixijs` + `statelyai/xstate` + SIP 能力协商（均未复制代码） | 缺失动作降级到 idle、`setAvailable` 自动同步、能力清单如实收集（见 `src/core/autonomy/capabilities.js`）|
 
 **对照着看**：真正从零写的只有 `provenance.js`（记账式撤销——找过，没有现成实现）和 `png.js`/`png-encode.js`（零依赖解码器——现成库都要额外依赖，不如自己写 200 行）。
 

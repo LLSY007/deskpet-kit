@@ -14,7 +14,7 @@
 
 | 不做 | 谁做 |
 |---|---|
-| 画画（像素帧、姿势库姿势、眨眼色块） | 前端渲染器（`client.js` 的 `PixelPet` / `PixelSprite`） |
+| 画画（像素帧、眨眼色块） | 前端渲染器（`client.js` 的 `PixelPet` / `PixelSprite`，像素小人一种形态） |
 | 说话（气泡文案） | 本项目的主动性内核 `src/core/proactive.js`（四道闸门：免打扰 / 冷却 / 习惯化 / 困意） |
 | 记忆 | `src/core/memory.js` / `reminisce.js` |
 | 情绪数值与漂移 | 服务端 `src/core/emotion.js` |
@@ -142,19 +142,23 @@ brain.dispatch({ kind: 'idle-roll' })
 
 ### 3.4 动作 → 渲染
 
-| action | 像素形态 | 立绘形态（姿势库） |
-|---|---|---|
-| `idle` | `idle_down` | 站立 |
-| `walk` | `walk_down` | 行走 |
-| `look` | `idle_down` 变体（回头看） | 环顾 |
-| `wave` | 姿势库 | 挥手 |
-| `point` | 姿势库 | 指向 |
-| `cheer` | 姿势库 | 欢呼 |
-| `sleep` | 姿势库 | 睡着 |
-| `tired` | 姿势库 | 犯困 |
-| `hurt` | `hurt_down` | 委屈 |
-| `attack` | `attack_down` | 挥爪 |
-| `sit` | 姿势库 | 坐下 |
+现在只有像素小人一种形态：渲染层（`client.js` 的 `PixelSprite`）先试
+`<action>_down` 帧组，再试 `<action>` 本身；没有对应帧就安静回落到
+`idle_down`（见 `pickPixelClip`），不会画成空气。
+
+| action | 像素小人（帧组） |
+|---|---|
+| `idle` | `idle_down`（默认兜底） |
+| `walk` | `walk_down` |
+| `look` | `idle_down` 变体（无变体就播 `idle_down`） |
+| `wave` | 暂无帧 → 回落 `idle_down` |
+| `point` | 暂无帧 → 回落 `idle_down` |
+| `cheer` | 暂无帧 → 回落 `idle_down` |
+| `sleep` | 暂无帧 → 回落 `idle_down` |
+| `tired` | 暂无帧 → 回落 `idle_down` |
+| `hurt` | `hurt_down` |
+| `attack` | `attack_down` |
+| `sit` | 暂无帧 → 回落 `idle_down` |
 
 `look` 用 idle 变体实现：客户端如果不支持变体，直接播 `idle_down` 即可
 （引擎不关心，它只给一个动作名）。
@@ -284,7 +288,7 @@ const capabilities = {
 |---|---|
 | **客户端启动、渲染层准备好之后**（拿到帧表 / 姿势库之后） | 这是最重要的一次：把"实际有什么"第一次对齐给引擎 |
 | **姿势库 / 帧表热更新时** | 新的帧上线、旧的帧下线，可用集合变了 |
-| **用户切换立绘 / 像素形象时** | 换一套素材 = 换一套能力 |
+| **用户换一套像素小人素材 / 配色时** | 换一套素材 = 换一套能力（形态只有像素小人一种） |
 
 ```js
 import { sync } from './src/core/autonomy/capabilities.js'
@@ -322,4 +326,39 @@ console.log('可用动作：', report.enabled, '缺失：', report.disabled)
 * brain 内部也会做同样的降级（`resolveAction()` 找不到帧就回落到 `idle`），
   所以 `moodActionMap()` 和引擎不会打架；它是给接线方**提前**问一句用的
   （比如想知道这次情绪变化到底演了什么）。
+
+## 六、能力清单的来源（`manifest.js`）
+
+`capabilities.js` 负责"演不了怎么办"，但**清单本身由谁定义**是另一件事：
+以前靠手写 `actions` 数组，加一组像素帧或补一个姿势就过期。`manifest.js`
+是这份清单的**权威来源** —— 它把渲染层真实存在的东西读出来，而不是猜。
+
+### 6.1 如实收集，不凭空加
+
+清单 = 像素帧表能播的动作 ∪ motion 姿势库里的姿势名（两者经
+`normalizeName` 剥掉 `_down` / `_up` / `_left` / `_right` 等方向后缀后去重、
+排序）。渲染层没有的东西，清单里就不该有；帧表里"有键但 `frames` 为空"
+的条目不算能演，会被剔除。
+
+### 6.2 别名交给运行时，不混进清单
+
+`run` 是姿势库里的真名，清单里就写 `run`，不会因为 `ACTION_ALIASES` 里有
+`run → walk` 就替它改成 `walk`。别名是**运行时**的事，由
+`capabilities.resolveAction` 负责降级（"想演 walk、渲染层只有 run？那就演
+run；都没有就回落 idle"）。清单保持渲染层的真名，排查问题时看到的才是真相。
+
+### 6.3 API
+
+```js
+import {
+  buildCapabilities,          // ({ clips, motionActions, expressions, visemes }) → 清单
+  capabilitiesFromPixelClips, // (clips) → 只有像素帧表时的快捷版
+  readRenderableActions,      // (input) → 当前渲染层能演的动作名（归一化/去重/排序）
+  describeCapabilities,       // (caps) → 一行人类可读摘要，给日志/文档用
+} from './src/core/autonomy/index.js'
+```
+
+`buildCapabilities()` 返回 `{ actions, expressions, visemes }`，三个数组恒非
+`null`。把结果交给 `capabilities.sync(brain, caps)` 即可对齐到引擎（见第五节）。
+零 DOM、零随机、零时间、零依赖：同一份输入永远得到同一份输出。
 

@@ -48,6 +48,7 @@ export {
   ACTIONS,
   ACTION_FPS,
   ACTION_LOOP,
+  MOTION_ACTIONS,
   listPoses,
   getPose,
   getAction,

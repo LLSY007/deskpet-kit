@@ -45,4 +45,16 @@ contextBridge.exposeInMainWorld('__DESKPET__', {
   //   quitApp   = 彻底退出
   hideToTray: () => ipcRenderer.invoke('deskpet:hide'),
   quitApp: () => ipcRenderer.invoke('deskpet:quit'),
+  // 自主漫游：渲染层可选的控制入口（开关 / 散散步 / 读状态），返回 Promise。
+  //   status  -> {running, paused, pauseReason, state, facing, position}
+  //   pause / resume / wander / stop -> boolean
+  // 漫游本身由主进程的适配器驱动，这里只是编排桥，不碰 DOM/坐标。
+  roamControl: (action) => ipcRenderer.invoke('deskpet:roam-control', action),
+  // 主进程在漫游状态/朝向变化时推来的建议动作名，渲染层可据此切帧。
+  // 返回解绑函数，和 onOpenSettings / onDictationEvent 同款范式。
+  onRoamMove: (callback) => {
+    const listener = (_event, payload) => callback(payload)
+    ipcRenderer.on('deskpet:roam-anim', listener)
+    return () => ipcRenderer.removeListener('deskpet:roam-anim', listener)
+  },
 })

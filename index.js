@@ -87,6 +87,11 @@ import {
   quantize, renderBeads, parseBlueprint, MARD221, beadStats, TRANSPARENT, mergeSimilar, removeStray,
 } from './src/core/beads.js'
 import { snapshotOf, pushSnapshot, computeMilestones, renderGrowth } from './src/core/growth.js'
+// 自主行为内核：只决定"演哪个动作 / 演多久"，不画画、不写台词。
+// 纯 ESM 零依赖，Node 侧可直接 import；这里只是把它接到真实服务信号上。
+import { AutonomyBrain } from './src/core/autonomy/index.js'
+import { sync as syncCapabilities, resolveAction } from './src/core/autonomy/capabilities.js'
+import { buildCapabilities } from './src/core/autonomy/manifest.js'
 
 export const name = 'deskpet'
 
@@ -276,9 +281,29 @@ export function apply(ctx, config = {}, options = {}) {
    */
   const dropOverrides = () => { if (overrides.size) overrides.clear() }
 
+  /**
+   * 自主行为内核用的时钟。和标准 systemClock 的唯一区别是 setTimeout 会 unref ——
+   * 否则 brain 构造时就排的那个 12s 掷骰定时器会把短命进程（测试 / CLI）挂住不放。
+   * unref 不影响功能：进程活着时定时器照常触发，只是不阻止进程退出。
+   */
+  const brainClock = {
+    setTimeout(fn, ms) {
+      const handle = setTimeout(fn, ms)
+      handle.unref?.()
+      return () => clearTimeout(handle)
+    },
+    now: () => Date.now(),
+  }
+
   // ── 状态容器。真实持久化由 storageDomain 提供，这里是内存态 + 落盘钩子 ──
   const runtime = {
     emotion: createEmotionState({ now: Date.now() }),
+    /**
+     * 上一次交给 brain 的情绪 key。只在 heartbeat 里比对：
+     * mood 真变了才 dispatch('mood-changed')，brain 自己还有 moodDebounceMs。
+     * 瞬时字段，不落盘。
+     */
+    brainMood: null,
     proactive: createProactive(),
     memory: createMemory(),
     /**
@@ -349,6 +374,13 @@ export function apply(ctx, config = {}, options = {}) {
     growth: [],
     /** 它第一次主动找我的时间戳（里程碑「它第一次主动找你」）。只在 heartbeat 触发时记。 */
     firstReachOutAt: 0,
+    /**
+     * 自主行为内核：后台自己掷骰换动作（idle/walk/wave…），对外只吐一个 action。
+     * 它是一台带定时器的状态机，**不落盘**：writeRuntimeState 只挑字段写，
+     * 没有通用的 runtime 序列化，所以 brain 实例不会被 JSON.stringify 碰。
+     * 重启后重新 new 一个、静默从 idle 开始 —— 动作本来就是瞬时状态，忘了是对的。
+     */
+    brain: new AutonomyBrain({}, brainClock),
   }
 
   /** ctx.effect 也可能缺失（同 inject）。缺失时直接执行 —— 装配照常，只是不会自动 dispose。 */
@@ -447,6 +479,8 @@ export function apply(ctx, config = {}, options = {}) {
     runtime.recent = m.recent ? deserializeContext(m.recent) : createContext()
     runtime.pixelAppearance = m.pixelAppearance ?? null
     runtime.pixelVersion = Number(m.pixelVersion) || 0
+    // 水合出了像素形象就要按真实 clips 重新同步能力（初始那次只有 clips-only）。
+    syncBrainCapabilities()
     if (persistAppearanceSettings && m.appearanceSettings) {
       const { appearanceStyle } = m.appearanceSettings
       const checked = coercePatch({ appearanceStyle })
@@ -694,6 +728,45 @@ export function apply(ctx, config = {}, options = {}) {
     persistTimer.unref?.()
   }
 
+  /**
+   * 把当前像素形象能演的动作同步给 brain：能演的才开着，不能演的关掉，
+   * 于是它再掷骰也只会从"真有帧可播"的池子里挑。
+   *
+   * 动作清单 = 像素 clips 的键（归一化后） ∪ motion 姿势库里的动作名。
+   * motion 模块可能还没落地/还在改，动态 import 失败就退回"只有 clips"，
+   * 绝不因为一个可选模块让整个插件装配失败。
+   *
+   * 在 pixelAppearance 变化（上传 / 换帧 / 水合）时重算。
+   */
+  let motionActionsPromise = null
+  function syncBrainCapabilities() {
+    const clips = runtime.pixelAppearance?.clips ?? null
+    const applyCaps = (motionActions) => {
+      const caps = buildCapabilities({
+        clips,
+        motionActions: Array.isArray(motionActions) ? motionActions : [],
+      })
+      try {
+        const result = syncCapabilities(runtime.brain, caps)
+        ctx.logger?.info?.(`[deskpet] 能力同步：${result.enabled.join(', ') || '(只有 idle)'}`)
+      } catch (error) {
+        ctx.logger?.warn?.(`[deskpet] 能力同步失败：${error?.message ?? error}`)
+      }
+    }
+    // 先按 clips-only 同步一次，保证即使 motion 加载慢也有一个保守清单在线。
+    applyCaps([])
+    if (!motionActionsPromise) {
+      motionActionsPromise = import('./src/core/motion/index.js')
+        .then((mod) => mod?.listPoses?.() ?? [])
+        .catch(() => [])
+    }
+    void motionActionsPromise.then(applyCaps)
+  }
+
+  // 启动时就同步一次：即使 pixelAppearance 还没水合，也要先建立一份保守清单
+  // （clips 空 + motion 姿势库），而不是让 brain 按"什么都能演"的默认池乱掷。
+  syncBrainCapabilities()
+
   let persistQueue = Promise.resolve()
   /**
    * 恢复串行链。一次只跑一个恢复：两段恢复交错写四张表，
@@ -756,6 +829,8 @@ export function apply(ctx, config = {}, options = {}) {
   effect(() => () => {
     if (persistTimer) clearTimeout(persistTimer)
     void persistNow()
+    // brain 持有一个掷骰定时器；卸载时停掉，避免插件热重载后留一颗野骰子在后台掷。
+    runtime.brain?.dispose?.()
   })
 
   // ═══════════════════════════════════════════════════════════════
@@ -951,6 +1026,14 @@ export function apply(ctx, config = {}, options = {}) {
     // 情绪先补算到此刻
     tick(runtime.emotion, now)
     const mood = moodKey(runtime.emotion)
+
+    // 情绪变了 → 告诉 brain，让它按 MOOD_ACTION 决定要不要演一个动作。
+    // brain 自带 moodDebounceMs（情绪每隔几秒微抖一下不该每次都演），这里只管
+    // 把"变了"这个事实送进去；同值不送，省得它每拍都判一次。
+    if (mood !== runtime.brainMood) {
+      runtime.brainMood = mood
+      runtime.brain?.dispatch?.({ kind: 'mood-changed', mood })
+    }
 
     // 挂着的问题超时了：用户没接这个话头，记下来，等几天再问
     expirePending(runtime.curiosity, now)
@@ -1441,6 +1524,9 @@ export function apply(ctx, config = {}, options = {}) {
       const history = renderContext(runtime.recent, now, { pet: runtime.profile?.identity?.name || cfg.petName })
       const out = await generateReply(text, hits, mood, history)
       if (out) broadcast(out)
+      // 回答完成 → 让 brain 庆祝一下（自带 answerDebounceMs，多步回合不会每步都跳）。
+      // 放在 broadcast 之后：没生成出回复就不算"完成"，免得空回复也庆祝。
+      runtime.brain?.dispatch?.({ kind: 'answer-finished', text: out ?? '' })
       pushContext(runtime.recent, { role: 'user', text, t: now })
       if (out) pushContext(runtime.recent, { role: 'pet', text: out, t: now })
       return out
@@ -1529,10 +1615,20 @@ export function apply(ctx, config = {}, options = {}) {
   }
 
   function currentState() {
+    const brainSnap = runtime.brain?.snapshot?.()
     return {
       name: runtime.profile?.identity?.name || cfg.petName,
       mood: moodKey(runtime.emotion),
       emotion: snapshot(runtime.emotion),
+      /**
+       * 当前自主动作。前端据此决定画哪一帧 / 播哪个姿势；brain 还在启动时它没接上
+       * 任何信号，快照恒为 idle，所以这里的兜底也是 idle。
+       * actionLoops / actionDurationMs 是给前端"这个动作播几遍、大概多久"的提示，
+       * 都来自 brain 自己的估算（不是动画表的权威时长），前端渲染以自身动画表为准。
+       */
+      action: brainSnap?.action ?? 'idle',
+      actionLoops: brainSnap?.loops ?? 1,
+      actionDurationMs: brainSnap?.durationMs ?? 0,
       bubble: bubbles[bubbles.length - 1] ?? null,
       /**
        * 总开关关掉时前端要收起整个浮层，但它不能自己去读配置（读不到），
@@ -2335,7 +2431,11 @@ export function apply(ctx, config = {}, options = {}) {
                   blink: Array.isArray(clip.blink) ? clip.blink : [],
                 }
               }
-              if (!bad) runtime.pixelAppearance.clips = clean
+              if (!bad) {
+                runtime.pixelAppearance.clips = clean
+                // 帧表换了：能力清单跟着变，否则 brain 还在掷"已经没帧"的动作。
+                syncBrainCapabilities()
+              }
             }
             if (body?.features && typeof body.features === 'object' && !Array.isArray(body.features)) {
               runtime.pixelAppearance.features = body.features
@@ -2930,6 +3030,17 @@ export function apply(ctx, config = {}, options = {}) {
     getState: currentState,
     flush: flushPersist,
     beat: (at) => heartbeat(at),
+    /**
+     * 触发一个自主行为信号。服务端目前没有"用户点桌宠"的 HTTP 事件（点击在
+     * 前端浮层里），所以 poked 先留这个接口：前端/宿主拿到点击事件时可以直接调
+     * deskpetApi.poke()，不必等后端加路由。未知 kind 由 brain 自己忽略。
+     */
+    poke: (text) => runtime.brain?.dispatch?.({ kind: 'poked', text: typeof text === 'string' ? text : '' }),
+    dispatch: (trigger) => runtime.brain?.dispatch?.(trigger),
+    /** 下面三个给测试 / 调试用：读动作、按指定能力重同步、看当前能演的动作。 */
+    getBrainState: () => runtime.brain?.snapshot?.() ?? null,
+    syncCapabilities: (caps) => syncCapabilities(runtime.brain, caps ?? buildCapabilities({})),
+    availableActions: () => runtime.brain?.availableActions?.() ?? [],
   }), ctx.logger)
 }
 

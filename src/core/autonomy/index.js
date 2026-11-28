@@ -24,3 +24,11 @@ export {
   MODE_TEXT,
   MOOD_ACTION,
 } from './brain.js'
+
+// 能力清单（权威来源：manifest.js，回读渲染层真实存在的东西）
+export {
+  buildCapabilities,
+  capabilitiesFromPixelClips,
+  readRenderableActions,
+  describeCapabilities,
+} from './manifest.js'
