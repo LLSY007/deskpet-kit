@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="520" viewBox="0 0 640 520">
+  <rect width="640" height="520" fill="#2f2a24"/>
+  <text x="20" y="34" font-family="monospace" font-size="13" fill="#a89880">草图 2 · 设置面板（挂进 DSH 设置页的「桌宠」页）</text>
+
+  <!-- 面板外框 木色 -->
+  <rect x="20" y="52" width="600" height="440" fill="#6b4423" stroke="#3e2a14" stroke-width="3"/>
+  <rect x="26" y="58" width="588" height="428" fill="#f5e6c8" stroke="#3e2a14" stroke-width="2.5"/>
+
+  <!-- 标题 -->
+  <text x="44" y="94" font-family="monospace" font-size="20" fill="#3e2a14">桌宠 · 设置</text>
+
+  <!-- 分组 1：基本 -->
+  <text x="44" y="132" font-family="monospace" font-size="14" fill="#7a5a2e">▸ 基本</text>
+  <g transform="translate(44,146)">
+    <rect width="540" height="58" fill="#fffdf4" stroke="#7a5a2e" stroke-width="1.5"/>
+    <text x="16" y="24" font-family="monospace" font-size="13" fill="#3e2a14">桌宠名字</text>
+    <text x="16" y="44" font-family="monospace" font-size="12" fill="#8a6a3e">它在气泡里怎么自称 / 显示名</text>
+    <rect x="400" y="14" width="124" height="28" fill="#fffdf4" stroke="#3e2a14" stroke-width="2"/>
+    <text x="410" y="33" font-family="monospace" font-size="13" fill="#3e2a14">小林</text>
+  </g>
+
+  <!-- 分组 2：形象 -->
+  <text x="44" y="234" font-family="monospace" font-size="14" fill="#7a5a2e">▸ 形象</text>
+  <g transform="translate(44,248)">
+    <rect width="540" height="96" fill="#fffdf4" stroke="#7a5a2e" stroke-width="1.5"/>
+    <text x="16" y="24" font-family="monospace" font-size="13" fill="#3e2a14">桌宠形态</text>
+    <!-- 唯一的形态块 -->
+    <g transform="translate(16,34)">
+      <rect width="150" height="46" fill="#7cb82e" stroke="#3e2a14" stroke-width="2.5"/>
+      <text x="20" y="30" font-family="monospace" font-size="13" fill="#3e2a14">星露谷像素小人</text>
+    </g>
+    <text x="350" y="42" font-family="monospace" font-size="12" fill="#8a6a3e">可调：</text>
+    <text x="350" y="60" font-family="monospace" font-size="12" fill="#8a6a3e">肤色 / 发型 / 发色 / 上衣</text>
+  </g>
+
+  <!-- 分组 3：说话 -->
+  <text x="44" y="376" font-family="monospace" font-size="14" fill="#7a5a2e">▸ 它怎么说话</text>
+  <g transform="translate(44,390)">
+    <rect width="540" height="58" fill="#fffdf4" stroke="#7a5a2e" stroke-width="1.5"/>
+    <text x="16" y="24" font-family="monospace" font-size="13" fill="#3e2a14">主动性</text>
+    <text x="16" y="44" font-family="monospace" font-size="12" fill="#8a6a3e">挂机一天最多主动开口几次（默认 2）</text>
+    <rect x="400" y="14" width="124" height="28" fill="#fffdf4" stroke="#3e2a14" stroke-width="2"/>
+    <text x="410" y="33" font-family="monospace" font-size="13" fill="#3e2a14">2</text>
+  </g>
+
+  <text x="20" y="506" font-family="monospace" font-size="12" fill="#a89880">分组沿用现有 5 组：基本/说话/人物/记忆/形象 · 材质同上</text>
+</svg>

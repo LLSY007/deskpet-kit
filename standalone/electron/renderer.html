@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self' 'unsafe-inline' 'unsafe-eval'; img-src 'self' data: blob:; connect-src 'self' data: http://127.0.0.1:* http://localhost:*;" />
+  <title>桌宠</title>
+  <style>
+    /* 透明窗：html/body 必须透到底，否则透出一块白/黑底。
+       桌宠本体在 renderer.js 里画，这里只管壳。 */
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: transparent;
+      overflow: hidden;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    #pet-root {
+      width: 100%;
+      height: 100%;
+    }
+    /* C 版木框由 CSS 绘制，可随独立应用离线渲染。 */
+    .deskpet-shell-workshop {
+      --ink: #463322;
+      --wood: #70492f;
+      --paper: #faf0d7;
+      --card: #fffaeb;
+      --line: #c6a576;
+      --sage: #dce7c6;
+      position: absolute;
+      inset: 0;
+      box-sizing: border-box;
+      overflow: auto;
+      padding: 16px;
+      color: var(--ink);
+      background: repeating-linear-gradient(132deg, #ededd0 0 38px, #e6ebca 38px 76px);
+      font: 14px/1.55 -apple-system, "PingFang SC", sans-serif;
+      user-select: text;
+    }
+
+    .deskpet-shell-workshop .deskpet-workbench-board {
+      min-width: 0;
+      min-height: 100%;
+      margin: 0;
+      border: 9px solid #ba8857;
+      border-radius: 3px;
+      background: var(--paper);
+      color: var(--ink);
+      font: inherit;
+      box-shadow: 0 0 0 1px var(--wood), 0 4px 0 #7553366b,
+                  inset 0 0 0 1px #7e5432, inset 0 0 0 4px #e9c997;
+    }
+
+    .deskpet-shell-workshop .deskpet-workbench-board::before {
+      inset: -8px;
+      border: 1px solid #f4d5a0;
+      border-bottom-color: #88603b;
+      border-radius: 2px;
+      box-shadow: inset 0 0 0 1px #c8935c;
+    }
+
+    .deskpet-shell-workshop .deskpet-workbench-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 12px;
+      margin: 4px 4px 0;
+      padding: 13px 13px 12px;
+      background: linear-gradient(#f9ebcc, #f0dcb5);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .deskpet-workbench-header h2 {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 0;
+      font-size: 21px;
+      letter-spacing: .03em;
+    }
+
+    .deskpet-workbench-header h2::before {
+      content: "";
+      width: 16px;
+      height: 17px;
+      border: 2px solid #815530;
+      background: #d09c62;
+      box-shadow: inset 0 0 0 2px #f7dfa5, 2px 2px #ad8252;
+      flex: none;
+    }
+
+    .deskpet-workbench-header [role="alert"] { flex-basis: 100%; }
+
+    .deskpet-shell-workshop .deskpet-workshop-nav {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 6px;
+      margin: 0 4px;
+      padding: 10px 10px 11px;
+      background: #f7e8c6;
+      border-bottom: 1px solid #d6b686;
+    }
+
+    .deskpet-shell-workshop .deskpet-workshop-button,
+    .deskpet-shell-workshop .deskpet-workshop-select {
+      min-height: 34px;
+      padding: 5px 9px;
+      border: 1px solid #ad8554;
+      border-bottom-color: #795332;
+      border-radius: 4px;
+      background: linear-gradient(#f7e8c7, #eddaae);
+      color: var(--ink);
+      box-shadow: inset 0 1px #fff7df, 0 2px #9e764338;
+      font: 650 13px/1.35 -apple-system, "PingFang SC", sans-serif;
+    }
+
+    .deskpet-shell-workshop .deskpet-workshop-nav button {
+      justify-content: center;
+      padding-inline: 2px;
+      white-space: nowrap;
+    }
+
+    .deskpet-shell-workshop .deskpet-workshop-button[aria-pressed="true"],
+    .deskpet-shell-workshop .deskpet-workshop-button.is-primary {
+      border-color: #7c9366;
+      background: linear-gradient(#e9efda, var(--sage));
+      color: #344c2c;
+      box-shadow: inset 0 1px #fbffef, 0 2px #7d93644a;
+    }
+
+    .deskpet-shell-workshop .deskpet-workshop-button:hover:not(:disabled) {
+      filter: brightness(1.045);
+    }
+
+    .deskpet-shell-workshop .deskpet-workshop-page {
+      min-width: 0;
+      padding: 15px;
+      overflow-wrap: anywhere;
+    }
+
+    .deskpet-shell-workshop .deskpet-workbench-card,
+    .deskpet-shell-workshop .deskpet-config-card {
+      padding: 13px;
+      border: 1px solid var(--line) !important;
+      border-radius: 5px;
+      background: var(--card);
+      box-shadow: inset 0 0 0 2px #f5e6c6, 0 2px #b7895730;
+    }
+
+    .deskpet-shell-workshop .deskpet-workbench-pet {
+      display: grid;
+      grid-template-columns: 95px minmax(0, 1fr);
+      align-items: center;
+      gap: 15px;
+      margin-bottom: 14px;
+    }
+
+    .deskpet-shell-workshop .deskpet-workbench-pet > .deskpet-workshop-avatar {
+      display: grid;
+      place-items: center;
+      width: 100%;
+      min-height: 94px;
+      border: 5px solid #c79962;
+      border-radius: 3px;
+      background: radial-gradient(ellipse at top, #fff6df, #ebdab3);
+      box-shadow: 0 0 0 1px #9c744a, inset 0 0 0 1px #f4d5a2, 2px 2px #d8bb8e;
+    }
+
+    .deskpet-workbench-pet h3 { margin: 0; font-size: 22px; line-height: 1.25; }
+    .deskpet-workbench-pet p { margin: 3px 0; color: #6e563a; font-size: 13px; }
+    .deskpet-workbench-pet .deskpet-workbench-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
+    .deskpet-config-card { display: grid; gap: 8px; }
+    .deskpet-config-card h3 { margin: 0; font-size: 17px; }
+    .deskpet-config-card p { margin: 0; }
+    .deskpet-config-card .deskpet-config-ready { color: #365321; font-weight: 700; }
+    .deskpet-shell-workshop .deskpet-config-card .deskpet-workbench-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+    .deskpet-config-card .deskpet-workbench-actions button { flex: 1 1 114px; justify-content: center; }
+    .deskpet-shell-workshop :focus-visible { outline: 2px solid #42623b; outline-offset: 2px; }
+
+    .deskpet-shell-workshop .deskpet-workshop-page .deskpet-workshop {
+      margin: 0 0 14px;
+      border: 1px solid var(--line);
+      border-radius: 5px;
+      background: var(--card);
+      box-shadow: 0 2px #b7895730;
+    }
+
+    .deskpet-shell-workshop .deskpet-workshop-page .deskpet-workshop::before { content: none; }
+    .deskpet-shell-workshop .deskpet-workshop-header {
+      min-height: 42px;
+      padding: 8px 11px;
+      background: #f4e4c3;
+      border-bottom: 1px solid #dcc098;
+    }
+    .deskpet-shell-workshop .deskpet-workshop-header::after { content: none; }
+    .deskpet-shell-workshop .deskpet-workshop-header h3 { font: 700 15px/1.35 -apple-system, "PingFang SC", sans-serif; }
+    .deskpet-shell-workshop .deskpet-workshop-header h3::before { content: none; }
+    .deskpet-shell-workshop .deskpet-workshop-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px 9px;
+      margin-top: 4px;
+    }
+    .deskpet-shell-workshop .deskpet-workshop-card {
+      margin: 0;
+      padding: 9px;
+      border: 1px solid #dbc39d;
+      border-radius: 4px;
+      background: #fff9eb;
+    }
+    .deskpet-shell-workshop .deskpet-workshop-card .deskpet-workshop-tag {
+      margin: 0 0 6px;
+      padding: 3px 6px;
+      border: 1px solid #d2b687;
+      border-radius: 3px;
+      background: #f0dfbb;
+      font: 700 12px/1.35 -apple-system, "PingFang SC", sans-serif;
+    }
+    .deskpet-shell-workshop .deskpet-workshop-tile,
+    .deskpet-shell-workshop .deskpet-workshop-edges .deskpet-decor { display: none; }
+    .deskpet-shell-workshop .deskpet-workshop-metric:first-child { padding-right: 0; }
+    .deskpet-shell-workshop .deskpet-workshop-select { width: 100%; padding-right: 23px; }
+    .deskpet-shell-workshop .deskpet-workshop-preview { border: 2px solid var(--line); border-radius: 4px; }
+    .deskpet-shell-workshop .deskpet-workshop-avatar { border: 4px solid #c79962; box-shadow: inset 0 0 0 1px #f7dfae; }
+    .deskpet-shell-workshop .deskpet-workshop-page button:not(.deskpet-workshop-button) {
+      border-radius: 4px;
+      box-shadow: inset 0 1px #fff6df, 0 2px #9e76432b !important;
+    }
+
+    .deskpet-shell-workshop .deskpet-workshop-page button[style*="rgb(124, 184, 46)"] {
+      background: #dce7c6 !important;
+      border-color: #778b62 !important;
+      color: #344c2c !important;
+    }
+
+    .deskpet-shell-workshop .deskpet-workshop-page input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+    .deskpet-shell-workshop .deskpet-workshop-page textarea {
+      border: 1px solid #ac8c61 !important;
+      border-radius: 4px;
+      background-color: #fffdf5 !important;
+      color: var(--ink) !important;
+    }
+
+    .deskpet-shell-workshop .deskpet-workshop-page input[type="checkbox"],
+    .deskpet-shell-workshop .deskpet-workshop-page input[type="radio"] { accent-color: #627948; }
+
+    .deskpet-shell-workshop .deskpet-workshop-page input::file-selector-button {
+      border: 1px solid #ad8554;
+      border-radius: 4px;
+      padding: 4px 8px;
+      background: #f1dfb8;
+      color: var(--ink);
+    }
+
+    .deskpet-shell-workshop .deskpet-workshop-page input,
+    .deskpet-shell-workshop .deskpet-workshop-page textarea,
+    .deskpet-shell-workshop .deskpet-workshop-page select,
+    .deskpet-shell-workshop .deskpet-workshop-page svg { max-width: 100%; box-sizing: border-box; }
+    .deskpet-shell-workshop .deskpet-workshop-page > div > div:not(.deskpet-workshop) {
+      padding: 12px !important;
+      margin-top: 12px !important;
+      border: 1px solid var(--line) !important;
+      border-radius: 5px;
+      background: var(--card);
+    }
+    .deskpet-shell-workshop .deskpet-workbench-header-actions .deskpet-decor { display: none; }
+    .deskpet-shell-workshop .deskpet-workbench-pet > .deskpet-workshop-avatar { border-width: 5px; }
+    .deskpet-shell-section { margin: 16px 0 8px; color: var(--ink); font-weight: 650; }
+
+    @media (max-width: 380px) {
+      .deskpet-shell-workshop { padding: 9px; }
+      .deskpet-shell-workshop .deskpet-workshop-page { padding: 10px; }
+      .deskpet-shell-workshop .deskpet-workshop-nav { gap: 4px; padding-inline: 6px; }
+      .deskpet-shell-workshop .deskpet-workbench-pet { grid-template-columns: 73px minmax(0, 1fr); gap: 10px; padding: 9px; }
+      .deskpet-shell-workshop .deskpet-workbench-pet > .deskpet-workshop-avatar { min-height: 80px; }
+      .deskpet-workbench-pet > .deskpet-workshop-avatar canvas, .deskpet-workbench-pet > .deskpet-workshop-avatar img { max-width: 100%; }
+      .deskpet-workbench-header h2 { gap: 7px; font-size: 18px; }
+    }
+  </style>
+</head>
+<body>
+  <!-- 桌宠渲染挂载点 -->
+  <div id="pet-root"></div>
+
+  <!-- 1) React + ReactDOM（UMD，暴露 window.React / window.ReactDOM） -->
+  <script src="vendor/react.production.min.js"></script>
+  <script src="vendor/react-dom.production.min.js"></script>
+
+  <!-- 2) ModuleLoader shim + fetch 兜底：必须在 client.js 之前定义。
+       client.js 是 ModuleLoader 单文件形态，require('react') 取 window.React。
+       这里把相对路径 /deskpet/* 重写到本地服务，并兜底 baseUrl。 -->
+  <script>
+    (function () {
+      window.__ModuleLoader__ = window.__ModuleLoader__ || {}
+
+      // 本地桌宠服务地址：优先 preload 给的主进程决定值，兜底默认 7340。
+      var _baseUrl = null
+      function baseUrl() {
+        if (_baseUrl) return Promise.resolve(_baseUrl)
+        var bp = window.__DESKPET__ && window.__DESKPET__.baseUrl
+        var p = (bp && typeof bp.then === 'function') ? bp : Promise.resolve(bp || 'http://127.0.0.1:7340')
+        return p.then(function (u) {
+          _baseUrl = String(u || 'http://127.0.0.1:7340').replace(/\/+$/, '')
+          return _baseUrl
+        })
+      }
+
+      // ModuleLoader.load：client.js 里 load({ id, factory }) → factory(require) → module.exports
+      window.__ModuleLoader__.load = function (mod) {
+        var require = function (name) {
+          if (name === 'react') return window.React
+          // client.js 只依赖 react（已确认全文件仅 require('react') 一处）。
+          throw new Error('[deskpet] 渲染层不认识的依赖：' + name)
+        }
+        var exports = mod.factory(require)
+        window.__ModuleLoader__[mod.id] = exports
+        return exports
+      }
+
+      // 相对路径 fetch 重写：client.js 的 ChatBox/SettingsPanel 都写死
+      // fetch('/deskpet/...')。file:// 下跨域取本地服务会被 CORS 拦，所以统一
+      // 走 preload 桥（主进程发、无 CORS），返回一个类 Response 对象。
+      // 同时兼容没桥的环境（比如纯浏览器里开 renderer.html 调试）退回到原生 fetch。
+      // 注意：必须先捕获原生 fetch，再重定义 window.fetch，否则回退时拿到的是
+      // 自己这个包装函数，会无限递归。
+      var nativeFetch = window.fetch.bind(window)
+      var bridge = window.__DESKPET__ && window.__DESKPET__.fetch
+      window.fetch = function (input, init) {
+        var isRel = typeof input === 'string' && input.charAt(0) === '/'
+        if (bridge && isRel) {
+          // 桥要求绝对 URL（主进程用 isLoopbackTarget 校验 host/port），
+          // 所以相对路径必须先拼上 baseUrl —— 直接把 '/deskpet/state' 交给
+          // 主进程会被 new URL() 判成非本机地址而抛错。
+          return baseUrl()
+            .then(function (b) { return bridge(b + input, init) })
+            .then(function (r) {
+              if (r && typeof r === 'object' && 'status' in r) {
+                // 主进程返回可结构化克隆的数据，在这里包成类 Response。
+                return {
+                  ok: r.ok, status: r.status,
+                  json: function () {
+                    if (typeof r.json === 'function') return Promise.resolve(r.json())
+                    if (r.json !== undefined && r.json !== null) return Promise.resolve(r.json)
+                    try { return Promise.resolve(JSON.parse(r.text || 'null')) } catch (e) { return Promise.reject(e) }
+                  },
+                  text: function () { return Promise.resolve(r.text || '') },
+                }
+              }
+              // 桥没走成（比如桥不存在时 fallback）—— 直接当原生结果返回
+              return r
+            })
+        }
+        return nativeFetch(input, init)
+      }
+    })()
+  </script>
+
+  <!-- 3) client.js：装进 ModuleLoader，暴露 exports.internals
+       （PetOverlay/PixelPet/PixelSprite/ChatBox/SettingsPanel/Field/moodColor/clamp） -->
+  <script src="../../client.js"></script>
+
+  <!-- 4) 渲染入口：复用 internals，把 PixelPet + 对话气泡 + 输入框 + 设置页画出来 -->
+  <script src="renderer.js"></script>
+</body>
+</html>

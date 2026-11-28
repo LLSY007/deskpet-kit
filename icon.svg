@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="60%">
+      <stop offset="0%" stop-color="#4a90d9"/>
+      <stop offset="100%" stop-color="#2b5fa8"/>
+    </radialGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
+  <!-- 身体 -->
+  <ellipse cx="64" cy="92" rx="34" ry="26" fill="#f2b8a0"/>
+  <!-- 头 -->
+  <circle cx="64" cy="54" r="34" fill="#f2b8a0"/>
+  <!-- 头发 -->
+  <path d="M30 54 a34 34 0 0 1 68 0 l0 -10 q-2 -18 -16 -22 q-14 4 -18 8 q-10 -10 -24 -6 q-14 4 -12 18 z" fill="#5a3b28"/>
+  <!-- 眼睛 -->
+  <circle cx="51" cy="56" r="4" fill="#2b2b2b"/>
+  <circle cx="77" cy="56" r="4" fill="#2b2b2b"/>
+  <circle cx="52.5" cy="55" r="1.4" fill="#fff"/>
+  <circle cx="78.5" cy="55" r="1.4" fill="#fff"/>
+  <!-- 嘴 -->
+  <path d="M56 66 q8 6 16 0" stroke="#2b2b2b" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+  <!-- 腮红 -->
+  <circle cx="44" cy="63" r="4.5" fill="#f7a1a1" opacity="0.55"/>
+  <circle cx="84" cy="63" r="4.5" fill="#f7a1a1" opacity="0.55"/>
+</svg>

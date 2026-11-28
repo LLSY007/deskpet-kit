@@ -1,0 +1,66 @@
+{
+  "name": "dsh-deskpet",
+  "version": "0.1.9",
+  "private": true,
+  "description": "A desk pet for DeepSeek Harness: deterministic emotion core, four-gate proactivity, verbatim-first memory, and persona profiles that turn a real person into a distributable companion.",
+  "type": "module",
+  "main": "index.js",
+  "license": "MIT",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "icon": "icon.svg",
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "src/core/*.js",
+    "src/core/**/*.js",
+    "assets/pixelpack/**/*",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "THIRD-PARTY-NOTICES.md"
+  ],
+  "dependencies": {
+    "@deepseek-ai/schemastery": "^3.18.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime",
+        "@deepseek-ai/dsh-cordis-client-runner",
+        "@deepseek-ai/dsh-client-ui-layout"
+      ]
+    }
+  },
+  "engines": {
+    "node": ">=20.11"
+  },
+  "keywords": [
+    "deepseek",
+    "harness",
+    "dsh",
+    "dsh-plugin",
+    "deskpet",
+    "companion",
+    "digital-twin",
+    "persona"
+  ],
+  "scripts": {
+    "test": "node test/run.mjs",
+    "test:smoke": "node test/smoke-profile.mjs && node test/smoke-sources.mjs && node test/smoke-inner.mjs && node test/smoke-settings.mjs && node test/smoke-say.mjs && node test/smoke-a23.mjs && node test/smoke-isolation.mjs && node test/smoke-status.mjs && node test/smoke-import-trust.mjs && node test/smoke-diary.mjs && node test/smoke-growth.mjs && node test/smoke-backup.mjs && node test/smoke-memory-manage.mjs",
+    "test:ui": "node test/settings-ui.test.mjs && node test/import-ui.test.mjs && node test/claims-ui.test.mjs && node test/profile-ui.test.mjs && node test/interview-ui.test.mjs && node test/diary-ui.test.mjs && node test/tts.test.mjs && node test/stt.test.mjs && node test/contextmenu-ui.test.mjs && node test/growth-ui.test.mjs && node test/memory-ui.test.mjs && node test/blueprint-ui.test.mjs && node test/standalone-exit.test.mjs && node test/pixel-clips.test.mjs && node test/autonomy.test.mjs && node test/capabilities.test.mjs && node test/integration.test.mjs",
+    "test:audit": "node test/isolation-audit.mjs",
+    "test:all": "npm run test && npm run test:smoke && npm run test:ui && npm run test:audit"
+  }
+}

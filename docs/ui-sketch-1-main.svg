@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="520" viewBox="0 0 640 520">
+  <rect width="640" height="520" fill="#2f2a24"/>
+  <text x="20" y="34" font-family="monospace" font-size="13" fill="#a89880">草图 1 · 主交互：桌宠(星露谷像素小人) + 对话气泡 + 输入框</text>
+
+  <!-- 桌宠像素小人 32x32 放大 4x = 128 -->
+  <g transform="translate(56, 120) scale(4)">
+    <!-- 阴影 -->
+    <rect x="4" y="28" width="24" height="4" fill="#00000030"/>
+    <!-- 身体/衣服 深棕描边 草地绿上衣 -->
+    <rect x="8" y="16" width="16" height="12" fill="#7cb82e" stroke="#3e2a14" stroke-width="1"/>
+    <rect x="9" y="22" width="3" height="6" fill="#5a3412" stroke="#3e2a14" stroke-width="1"/>
+    <rect x="20" y="22" width="3" height="6" fill="#5a3412" stroke="#3e2a14" stroke-width="1"/>
+    <!-- 头 奶油肤色 -->
+    <rect x="8" y="8" width="16" height="10" fill="#f2c994" stroke="#3e2a14" stroke-width="1"/>
+    <!-- 头发 深棕 -->
+    <rect x="7" y="7" width="18" height="4" fill="#6b4226" stroke="#3e2a14" stroke-width="1"/>
+    <rect x="7" y="9" width="2" height="3" fill="#6b4226"/>
+    <rect x="23" y="9" width="2" height="3" fill="#6b4226"/>
+    <!-- 眼睛 -->
+    <rect x="11" y="12" width="2" height="2" fill="#3e2a14"/>
+    <rect x="19" y="12" width="2" height="2" fill="#3e2a14"/>
+    <!-- 嘴 -->
+    <rect x="15" y="16" width="2" height="1" fill="#3e2a14"/>
+  </g>
+
+  <!-- 对话气泡 奶油米底 + 深棕描边(像素双层) -->
+  <g transform="translate(200, 96)">
+    <rect x="4" y="4" width="396" height="132" fill="#f5e6c8" stroke="#3e2a14" stroke-width="3"/>
+    <!-- 内描边 像素风角落 -->
+    <rect x="8" y="8" width="388" height="124" fill="none" stroke="#7a5a2e" stroke-width="1.5"/>
+    <!-- 气泡尾巴 -->
+    <polygon points="24,136 40,136 24,160" fill="#f5e6c8" stroke="#3e2a14" stroke-width="3"/>
+    <text x="24" y="44" font-family="monospace" font-size="20" fill="#3e2a14">「今天的活干完了没？」</text>
+    <text x="24" y="84" font-family="monospace" font-size="14" fill="#8a6a3e">—— 他这么问的时候，通常已经准备</text>
+    <text x="24" y="104" font-family="monospace" font-size="14" fill="#8a6a3e">    好拉你去吃楼下那家面了。</text>
+  </g>
+
+  <!-- 输入框 -->
+  <g transform="translate(200, 300)">
+    <rect x="4" y="4" width="396" height="56" fill="#fffdf4" stroke="#3e2a14" stroke-width="3"/>
+    <rect x="8" y="8" width="388" height="48" fill="none" stroke="#7a5a2e" stroke-width="1.5"/>
+    <text x="20" y="38" font-family="monospace" font-size="15" fill="#a89880">跟它说点什么…</text>
+    <!-- 发送按钮 -->
+    <rect x="330" y="14" width="58" height="36" fill="#7cb82e" stroke="#3e2a14" stroke-width="2.5"/>
+    <text x="352" y="38" font-family="monospace" font-size="15" fill="#3e2a14">发送</text>
+  </g>
+
+  <text x="20" y="500" font-family="monospace" font-size="12" fill="#a89880">材质：奶油米底 #f5e6c8 · 深棕描边 #3e2a14 · 内衬 #7a5a2e · 草绿点缀 #7cb82e</text>
+</svg>

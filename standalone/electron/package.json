@@ -1,0 +1,20 @@
+{
+  "name": "deskpet-electron",
+  "version": "0.1.9",
+  "private": true,
+  "description": "独立桌宠桌面壳：透明置顶窗，不依赖 DSH，填 API key 自己跑。",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "runtime": "node start.mjs",
+    "check": "node start.mjs --check",
+    "serve": "node mock-server.mjs",
+    "test": "node test.mjs && node renderer-test.mjs && node ../runtime/config-self-test.mjs",
+    "test:renderer": "node renderer-test.mjs",
+    "test:config": "node ../runtime/config-self-test.mjs"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^31.0.0"
+  }
+}
