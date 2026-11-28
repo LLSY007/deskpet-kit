@@ -34,6 +34,19 @@
   var moodColor = internals.moodColor
   var clamp = internals.clamp
   var speak = internals.speak
+  // A1/A2：复用 client.js 的表情叠层 hook 和小音效播放器（同一个模块实例）。
+  // 老版本 client.js 没导出时给个无 hook 的空实现，保证下面的 hook 调用次数稳定。
+  var useExpressionOverlay = internals.useExpressionOverlay || function () { return null }
+  var playSfx = internals.playSfx || function () {}
+  var unlockSfx = internals.unlockSfx || function () {}
+  // 🔈 音量：复用 client.js 的 SFX 音量 API 和木框浮层组件（同一个模块实例）。
+  // 同 A1/A2 的兜底模式：老版本 client.js 没导出时给空实现；SfxVolumePanel 为 null
+  // 就不挂载浮层，保证下面的菜单项点了也不会报错。
+  var getSfxVolume = internals.getSfxVolume || function () { return 0.5 }
+  var setSfxVolume = internals.setSfxVolume || function () {}
+  var getSfxMuted = internals.getSfxMuted || function () { return false }
+  var setSfxMuted = internals.setSfxMuted || function () {}
+  var SfxVolumePanel = internals.SfxVolumePanel || null
   // 面板组件：Web 版挂在 SettingsPanel 的各分组里，独立版这里逐一分组挂进 Workshop。
   var ProfilePanel = internals.ProfilePanel
   var ClaimsPanel = internals.ClaimsPanel
@@ -54,7 +67,10 @@
     muted: '#8a6a3e',
     outer: '#6b4423',
   }
-  var PIXEL_FONT = "'Fusion Pixel 12px','Fusion Pixel','Zpix','Cubic 11','Sarasa Mono SC',ui-monospace,'SFMono-Regular',Menlo,monospace"
+  // 与 client.js 的 PIXEL_FONT 完全一致（C 档中文正文栈；Zpix 第三位兜底）。
+  // 注意：独立版 file:// 下这些 @font-face 字体无法经 CSS 加载（preload 只提供 JS fetch 桥），
+  // 会优雅降级回退系统字体——与 A 档表情叠层在独立版的降级同款处理。
+  var PIXEL_FONT = "'Fusion Pixel 12px','Z Labs Pixel 12px','Zpix','Cubic 11','Sarasa Mono SC',ui-monospace,'SFMono-Regular',Menlo,monospace"
   var PANEL_BORDER = '2.5px solid ' + SV.ink
   var PANEL_SHADOW = '3px 3px 0 rgba(62,42,20,.22)'
 
@@ -74,6 +90,7 @@
     { label: '聊天' },
     { label: '让它说说最近想起什么' },
     { label: '打开设置' },
+    { label: '🔈 音量' },
     { divider: true },
     { label: '收起桌宠' },
     { label: '退出桌宠' },
@@ -405,8 +422,13 @@
     var [connectVerifying, setConnectVerifying] = React.useState(false)
     // 右键菜单：{ x, y } 或 null
     var [menu, setMenu] = React.useState(null)
+    // 🔈 音量浮层：true = 显示 SfxVolumePanel（只调 SFX，不碰 TTS）。
+    var [volumeOpen, setVolumeOpen] = React.useState(false)
     // 退出确认：true = 正在问"确定要下线吗"。手滑点错菜单不该直接把人赶走。
     var [quitAsk, setQuitAsk] = React.useState(false)
+    // UI 按钮淡入：鼠标悬停桌宠/按钮时显示，移出后隐藏。
+    // 窗口漫游移动时这两个按钮会跟着晃，平时隐藏可以消掉"整个框框在抖"的观感。
+    var [uiHover, setUiHover] = React.useState(false)
     // 像素小人的两个动作信号（与 client.js 的 PetOverlay 语义一致）：
     //   dragging=true → 播走路动作；poke 变化 → 播一次性扑击动作。
     // 必须是 React state：闭包局部变量改了不会触发重渲染，动画永远接不到。
@@ -418,7 +440,10 @@
     var [pixelClips, setPixelClips] = React.useState(null)
     var bubbleUntil = React.useRef(0)
     var prevBubbleAt = React.useRef(null)
+    var prevMood = React.useRef(null)
     var pollRef = React.useRef(null)
+    // A3：roam IPC 推送的动画名（walk-left/walk-right/idle-front/idle）。
+    var roamAnim = React.useRef('')
 
     function poll() {
       fetch('/deskpet/state', { credentials: 'omit' })
@@ -430,6 +455,16 @@
             bubbleUntil.current = Date.now() + BUBBLE_MS
             // TTS：新气泡念一次。speak 内部按 at 去重，poll 每 4 秒刷一次不会重复念。
             if (speak) speak(next.bubble.text, next.bubble.at, Boolean(next.enableTTS))
+            // A2：新气泡播 blip。
+            if (playSfx) playSfx('blip')
+          }
+          // A2：心情变化时播对应音效（happy/excited → coin，hurt/down → hurt）。
+          var before = prevMood.current
+          prevMood.current = next && next.mood
+          var nowMood = next && next.mood
+          if (nowMood && nowMood !== before) {
+            if (playSfx && (nowMood === 'happy' || nowMood === 'excited')) playSfx('coin')
+            else if (playSfx && (nowMood === 'hurt' || nowMood === 'down')) playSfx('hurt')
           }
           setSnap(next)
         })
@@ -455,7 +490,35 @@
       }
       var timer = setInterval(function () { pollRef.current() }, POLL_MS)
       var ticker = setInterval(force, 1000) // 气泡到期需要重渲染
-      return function () { clearInterval(timer); clearInterval(ticker) }
+
+      // A3：订阅主进程的 roam 动画推送。payload = { animation, state, facing, position }。
+      // animation ∈ walk-left|walk-right|idle-front|idle；state ∈ idle|walking|peeking|resting。
+      // 停下（idle/resting 或 animation 以 idle 开头）时清空，回到常规情绪动画。
+      var unsubscribeRoam = null
+      var bridge = window.__DESKPET__
+      if (bridge && bridge.onRoamMove) {
+        try {
+          unsubscribeRoam = bridge.onRoamMove(function (payload) {
+            if (!payload) return
+            var anim = payload.animation || ''
+            var roamState = payload.state || ''
+            if (roamState === 'idle' || roamState === 'resting' || anim.indexOf('idle') === 0) {
+              roamAnim.current = ''
+            } else {
+              roamAnim.current = anim
+            }
+            force()
+          })
+        } catch (_) { /* preload 没接上：没有 roam，照常渲染 */ }
+      }
+
+      return function () {
+        clearInterval(timer)
+        clearInterval(ticker)
+        if (typeof unsubscribeRoam === 'function') {
+          try { unsubscribeRoam() } catch (_) { /* 忽略 */ }
+        }
+      }
     }, [])
 
     // 首次配置检测：只在挂载时问一次。服务没起来就什么都不做 ——
@@ -474,12 +537,21 @@
     var mood = s.mood || 'neutral'
     var name = s.name || '桌宠'
 
+    // A1：气泡可见时取表情叠层（复用 client.js 的 hook：~120ms 刷新 t + Image 缓存）。
+    var overlay = useExpressionOverlay(mood, s.bubble && s.bubble.text, s.bubble && s.bubble.at, showBubble)
+
+    // A3：roam 推送 walk-left/walk-right 时把 action 临时改成 walk，否则用服务端下发值。
+    var roaming = roamAnim.current === 'walk-left' || roamAnim.current === 'walk-right'
+    var effectiveAction = roaming ? 'walk' : (s.action ?? null)
+
     // 点击 vs 拖拽：位移超过 4px 算拖拽（移动整个窗口），原地抬起算点击（切输入框）。
     // moved 是本次手势内的局部标志（决定是否移动窗口/切输入框）；dragging/poke
     // 是 React state，驱动像素小人播走路/扑击动作 —— 必须用 state，改闭包变量
     // 不会触发重渲染，播放器看不到变化。
     function onMouseDown(e) {
       e.preventDefault()
+      // A2：第一次真实手势解锁 AudioContext。
+      if (unlockSfx) unlockSfx()
       var startX = e.screenX
       var startY = e.screenY
       var moved = false
@@ -503,6 +575,7 @@
         setDragging(false)
         if (!moved) {
           // 原地抬起 = 点一下：切输入框，并让像素小人播一次扑击。
+          if (playSfx) playSfx('click')
           setPoke(function (n) { return n + 1 })
           setChatOpen(function (o) { return !o })
         }
@@ -598,6 +671,7 @@
       if (label === '聊天') { setChatOpen(true) }
       else if (label === '让它说说最近想起什么') { void reminisce() }
       else if (label === '打开设置') { void changeWorkshop(true, '设置') }
+      else if (label === '🔈 音量') { setVolumeOpen(true) }
       else if (label === '收起桌宠') { void hideToTray() }
       else if (label === '退出桌宠') { setQuitAsk(true) }
     }
@@ -689,6 +763,10 @@
     }
 
     return h('div', {
+      // 容器 pointerEvents:none，但宠物 img 和两个按钮都是 auto；鼠标穿过这些
+      // 子元素时会冒泡 mouseenter/mouseleave 到容器，据此切换按钮的淡入状态。
+      onMouseEnter: function () { setUiHover(true) },
+      onMouseLeave: function () { setUiHover(false) },
       style: {
         position: 'fixed',
         inset: 0,
@@ -739,9 +817,11 @@
         mood: mood,
         dragging: dragging,
         poke: poke,
-        // 服务端下发的动作（/deskpet/state 的 action 字段）；缺失传 null，
-        // 播放器回落到情绪规则。
-        action: s.action ?? null,
+        // 服务端下发的动作（/deskpet/state 的 action 字段）；roam 行走时临时改成 walk。
+        // 缺失传 null，播放器回落到情绪规则。
+        action: effectiveAction,
+        // A1：气泡表情叠层（HTMLImageElement 或 null），canvas 播放器画在底帧之上。
+        overlay: overlay,
         onMouseDown: onMouseDown,
         onContextMenu: openContextMenu,
         title: name,
@@ -770,11 +850,13 @@
               fontSize: '10px',
               cursor: 'pointer',
               pointerEvents: 'auto',
+              opacity: uiHover ? 1 : 0,
+              transition: 'opacity 150ms ease',
             },
           }, configSaved && setup.config.hasKey ? '✓ 已保存' : setup.config.hasKey ? '✓ 设置' : '设置')
         : null,
       AppearanceEditor && StatusPanel && Workbench && !(setup && setup.open)
-        ? h('div', { style: { position: 'absolute', top: 4, left: 4, pointerEvents: 'auto' } },
+        ? h('div', { style: { position: 'absolute', top: 4, left: 4, pointerEvents: 'auto', opacity: uiHover ? 1 : 0, transition: 'opacity 150ms ease' } },
             pixelButton('工作台', function () { void changeWorkshop(true) }),
             workshopError ? h('p', { role: 'alert', style: { background: SV.cream, padding: 4 } }, workshopError) : null)
         : null,
@@ -834,6 +916,10 @@
                 color: SV.muted,
               },
             }, MENU_HINT)))
+        : null,
+      // 🔈 音量浮层：组件自己 fixed 贴桌宠，这里只挂载，不另包一层 fixed div。
+      volumeOpen && SfxVolumePanel
+        ? h(SfxVolumePanel, { onClose: function () { setVolumeOpen(false) } })
         : null,
       // 退出确认：问一句再退。手滑点错菜单，不该直接把陪了很久的桌宠赶走。
       quitAsk

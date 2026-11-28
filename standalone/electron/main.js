@@ -246,16 +246,35 @@ async function startRoamingDriver() {
   const source = mod.startRoaming ? mod : (mod.default || {})
   const startRoaming = source.startRoaming || (source.default && source.default.startRoaming)
   if (typeof startRoaming !== 'function') throw new Error('roam-window.js 没有导出 startRoaming')
+  // 用户要求：只在屏幕右侧 1/4 溜达，别满屏乱跑打扰人。
+  // 同一个规则也交给控制器：窗口被挪到别的显示器、resolveArea() 重算范围时同样收缩。
+  const rightQuarterArea = typeof source.rightQuarterArea === 'function'
+    ? source.rightQuarterArea
+    : (area) => area && {
+        x: area.x + area.width * 3 / 4,
+        y: area.y,
+        width: area.width / 4,
+        height: area.height,
+      }
+  const workArea = screen.getPrimaryDisplay().workArea
+  const quarter = rightQuarterArea(workArea) || workArea
   const bounds = typeof win.getBounds === 'function' ? win.getBounds() : null
+  // 初始位置：窗口若还停在左 3/4，就放到右侧区域里，别从区域外起步。
+  // （控制器启动时会用 setPosition 把窗口 clamp 进 region；这里给 roam 的 home 也用区域内的点。）
+  const position = quarter && bounds &&
+    (bounds.x < quarter.x || bounds.x > quarter.x + quarter.width)
+    ? { x: Math.round(quarter.x + quarter.width / 2), y: Math.round(quarter.y + quarter.height / 4) }
+    : (bounds ? { x: bounds.x, y: bounds.y } : undefined)
   roaming = await startRoaming({
     window: win,
     screen,
+    regionTransform: rightQuarterArea,
     onPause: (reason) => log(`[deskpet] 漫游暂停：${reason}`),
     onResume: () => pushRoamState(),
     roamOptions: {
-      bounds: screen.getPrimaryDisplay().workArea,
+      bounds: quarter,
       size: { width: WIN_W, height: WIN_H },
-      position: bounds ? { x: bounds.x, y: bounds.y } : undefined,
+      position,
       seed: 20261128,
       // 状态变了 / 撞边翻朝向了 / 外部喂了动作名：推一帧建议给渲染层。
       onStateChange: () => pushRoamState(),

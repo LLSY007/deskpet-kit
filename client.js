@@ -68,6 +68,125 @@ window.__ModuleLoader__.load({
 			}
 		}
 
+		// ── 小音效（A2）────────────────────────────────────────────────────
+		// /deskpet/sfx/<key> 回一小段 OGG/WAV，白名单 click|coin|level|hurt|step|sleep|blip|confirm。
+		// 四条硬约束：
+		//   ① 单个惰性 AudioContext，不提前建；② 浏览器自动播放策略——没手势就 resume()；
+		//   ③ 任何一步失败都静默（音效是锦上添花，绝不能让桌宠崩）；④ 绝不在页面加载时自动发声。
+		let sfxCtx = null
+		let sfxReady = false
+		function getSfxContext() {
+			if (typeof window === 'undefined') return null
+			if (sfxCtx) return sfxCtx
+			const ACtor = window.AudioContext || window.webkitAudioContext
+			if (!ACtor) return null
+			try { sfxCtx = new ACtor() } catch { sfxCtx = null }
+			return sfxCtx
+		}
+		function unlockSfx() {
+			const ctx = getSfxContext()
+			if (!ctx) return
+			sfxReady = true
+			if (ctx.state === 'suspended') {
+				try { void ctx.resume().catch(() => {}) } catch { /* 自动播放仍被拦，下次手势再试 */ }
+			}
+		}
+		function playSfx(key) {
+			try {
+				const ctx = getSfxContext()
+				if (!ctx || !sfxReady) return // 没用户手势前不发声
+				if (ctx.state === 'suspended') {
+					try { void ctx.resume().catch(() => {}) } catch { /* 忽略 */ }
+				}
+				fetch('/deskpet/sfx/' + encodeURIComponent(String(key)), { credentials: 'same-origin' })
+					.then((res) => { if (!res.ok) throw new Error('sfx ' + res.status); return res.arrayBuffer() })
+					.then((buf) => new Promise((resolve, reject) => {
+						const p = ctx.decodeAudioData(buf, resolve, reject)
+						if (p && typeof p.then === 'function') p.then(resolve, reject)
+					}))
+					.then((decoded) => {
+						const src = ctx.createBufferSource()
+						const gain = ctx.createGain()
+						gain.gain.value = 0.18
+						src.buffer = decoded
+						src.connect(gain)
+						gain.connect(ctx.destination)
+						src.start()
+					})
+					.catch(() => { /* 404 / 解码失败 / 无音频设备，一律静默 */ })
+			} catch (_) {
+				/* 同上 */
+			}
+		}
+
+		// ── 表情叠层（A1）────────────────────────────────────────────────────
+		// /deskpet/expression?mood=..&text=..&t=.. 回 JSON
+		// `{ image: "data:image/png;base64,<32×32 RGBA>", viseme, at }`，image 可能 null。
+		// 叠层只在脸的位置有像素，身体透明。t 是气泡出现后的秒数（口型/表情随时间变）。
+		// 服务端还没接上时 404/解码失败都当作"没有叠层"，继续画底帧。
+		function expressionUrl(mood, text, t) {
+			return '/deskpet/expression?mood=' + encodeURIComponent(String(mood ?? 'neutral'))
+				+ '&text=' + encodeURIComponent(String(text ?? ''))
+				+ '&t=' + encodeURIComponent(String(t))
+		}
+
+		/**
+		 * 气泡可见时按 ~120ms 取一次表情叠层；同一 URL 只请求一次。
+		 * 端点是 JSON `{ image: dataURL, viseme, at }`（image 可能为 null），
+		 * 不是裸图片，所以必须先 fetch().json() 再把 image 喂给 Image。
+		 * 返回 HTMLImageElement 或 null，交给 PixelSprite 在底帧之上 drawImage。
+		 */
+		function useExpressionOverlay(mood, text, bubbleAt, visible) {
+			const [overlay, setOverlay] = react.useState(null)
+			// URL → Promise<HTMLImageElement|null>：缓存"取 JSON + 解码"这件事本身，
+			// 120ms 的 tick 命中同一个 t 就直接复用，不重复 fetch。
+			const cache = react.useRef(new Map())
+			const lastUrl = react.useRef('')
+			react.useEffect(() => {
+				if (!visible || !bubbleAt) { setOverlay(null); return }
+				let alive = true
+				const load = (url) => {
+					const map = cache.current || (cache.current = new Map())
+					let p = map.get(url)
+					if (!p) {
+						p = fetch(url, { credentials: 'same-origin' })
+							.then((res) => { if (!res.ok) throw new Error('expr ' + res.status); return res.json() })
+							.then((json) => new Promise((resolve) => {
+								const src = json && json.image
+								if (!src) { resolve(null); return }
+								const img = new Image()
+								img.onload = () => resolve(img)
+								img.onerror = () => resolve(null)
+								img.src = src
+							}))
+							.catch(() => null) // 404 / 服务没接上 / 坏图：当作没有叠层
+						map.set(url, p)
+						// 气泡几秒就换一条，缓存别无限涨。
+						if (map.size > 64) {
+							const oldest = map.keys().next().value
+							if (oldest !== undefined) map.delete(oldest)
+						}
+					}
+					return p
+				}
+				const tick = () => {
+					if (!alive) return
+					// t 取 0.1 秒精度：够口型用，又不会每次 120ms 轮询都换 URL。
+					const t = Math.max(0, (Date.now() - Number(bubbleAt)) / 1000).toFixed(1)
+					const url = expressionUrl(mood, text, t)
+					if (url === lastUrl.current) return
+					lastUrl.current = url
+					load(url).then((img) => {
+						if (alive && img && lastUrl.current === url) setOverlay(img)
+					})
+				}
+				tick()
+				const timer = setInterval(tick, 120)
+				return () => { alive = false; clearInterval(timer); lastUrl.current = '' }
+			}, [mood, text, bubbleAt, visible])
+			return overlay
+		}
+
 		// Electron 独立版的原生听写：通过 preload 桥调用 macOS SFSpeechRecognizer 子进程。
 		// 为什么走子进程：Electron 31 的 window.webkitSpeechRecognition 是永远 not-allowed 的空桩，
 		// 没有真实识别后端；而 macOS 自带 on-device 普通话转录模型（com.apple.speech.asr.transcription.cmn）。
@@ -235,7 +354,50 @@ window.__ModuleLoader__.load({
 			muted: '#8a6a3e',   // 次级文字
 			outer: '#6b4423',   // 暖木外框（面板）
 		}
-		const PIXEL_FONT = `'Fusion Pixel 12px','Fusion Pixel','Zpix','Cubic 11','Sarasa Mono SC',ui-monospace,'SFMono-Regular',Menlo,monospace`
+		// C 档像素字体：6 个 @font-face 走 DSH Web 的 GET /deskpet/font/<key>（键白名单见 index.js）。
+		// style 节点放进常驻的 PetOverlay 根层：@font-face 是文档级规则，一次注入对气泡/浮层/工作台全生效。
+		// ⚠️ 独立 Electron 版是 file:// 加载，CSS 的 url('/deskpet/font/...') 无法走 preload 的 JS fetch 桥，
+		//    会加载失败并优雅降级回退到系统字体（与 A 档表情叠层在独立版的降级一致）；
+		//    不给独立版强行改 CSP 或写绝对端口 URL。主战场 DSH Web GUI 字体完全生效。
+		const FONT_FACES = `
+			@font-face {
+			  font-family: 'Fusion Pixel 12px';
+			  src: url('/deskpet/font/fusion') format('woff2');
+			  font-display: swap;
+			}
+			@font-face {
+			  font-family: 'Z Labs Pixel 12px';
+			  src: url('/deskpet/font/zlabs') format('woff2');
+			  font-display: swap;
+			}
+			/* ⚠️ 仅个人/教育用途（Zpix 自定义授权，商用需购买授权或移除该字体） */
+			@font-face {
+			  font-family: 'Zpix';
+			  src: url('/deskpet/font/zpix') format('woff2');
+			  font-display: swap;
+			}
+			/* 以下三款是拉丁点缀字体（accent）：只作数字/标题点缀，不进中文正文栈 */
+			@font-face {
+			  font-family: 'Silkscreen';
+			  src: url('/deskpet/font/silkscreen') format('truetype');
+			  font-display: swap;
+			}
+			@font-face {
+			  font-family: 'Press Start 2P';
+			  src: url('/deskpet/font/pressstart') format('truetype');
+			  font-display: swap;
+			}
+			@font-face {
+			  font-family: 'VT323';
+			  src: url('/deskpet/font/vt323') format('truetype');
+			  font-display: swap;
+			}
+		`
+		const PIXEL_FONT = `'Fusion Pixel 12px','Z Labs Pixel 12px','Zpix','Cubic 11','Sarasa Mono SC',ui-monospace,'SFMono-Regular',Menlo,monospace`
+		// 设计系统 P0：硬阴影收敛到命名常量，未来调风格只改一处
+		// （星露谷风纪律：直角 / 2px ink 描边 / 硬阴影 / 无渐变缓动）。
+		const SHADOW_POP = '3px 3px 0 rgba(62,42,20,.22)'
+		const SHADOW_SM = '2px 2px 0 rgba(62,42,20,.25)'
 		const BODY_FONT = `system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif`
 		let pixelAppearance = readPixelAppearance()
 		let pixelRevision = 0
@@ -275,6 +437,8 @@ window.__ModuleLoader__.load({
 					if (!res.ok) return
 					const next = await res.json()
 					const prevBubble = state.snap?.bubble?.at
+					// A2：心情变化要在覆盖 snap 之前抓住上次的 mood。
+					const prevMood = state.snap?.mood
 					state.snap = next
 					// TTS 开关存 state 级：聊天可能发生在第一次 poll 完成前，
 					// 那时 snap 还是 null，从 snap 里读会漏念第一句。
@@ -284,6 +448,13 @@ window.__ModuleLoader__.load({
 						// TTS：新气泡念一次。onSaid 即时回显时可能已经念过（同一个 at），
 						// speak() 内部按 at 去重，这里不会重复念。
 						speak(next.bubble.text, next.bubble.at, next.enableTTS)
+						// A2：新气泡来了播一声 blip。
+						playSfx('blip')
+					}
+					// A2：心情变化时播对应音效（happy/excited → coin，hurt/down → hurt）。
+					if (next?.mood && next.mood !== prevMood) {
+						if (next.mood === 'happy' || next.mood === 'excited') playSfx('coin')
+						else if (next.mood === 'hurt' || next.mood === 'down') playSfx('hurt')
 					}
 					notify()
 				} catch {
@@ -350,6 +521,9 @@ window.__ModuleLoader__.load({
 			const showBubble = state.bubbleUntil > Date.now()
 			const mood = snap?.mood ?? 'neutral'
 
+			// A1：气泡可见时每 ~120ms 取一次表情叠层（t 随气泡年龄推进）。
+			const overlay = useExpressionOverlay(mood, snap?.bubble?.text, snap?.bubble?.at, showBubble)
+
 			// 点击 vs 拖拽：mousedown 记起点，位移超过 4px 才算拖拽；
 			// 否则（原地抬起）当一次点击，切换输入框。这样"点一下聊天"和"拖着走"不打架。
 			//
@@ -359,6 +533,8 @@ window.__ModuleLoader__.load({
 			const [poke, setPoke] = react.useState(0)
 			const onMouseDown = (e) => {
 				e.preventDefault()
+				// A2：第一次真实手势到这里，解锁 AudioContext（自动播放策略）。
+				unlockSfx()
 				const startX = e.clientX
 				const startY = e.clientY
 				const base = { ...state.pos }
@@ -379,7 +555,11 @@ window.__ModuleLoader__.load({
 					window.removeEventListener('mouseup', up)
 					setDragging(false)
 					if (dragged) writePos(state.pos)
-					else { setPoke((n) => n + 1); setChatOpen((o) => !o) }
+					else {
+						// A2：戳一下桌宠播 click。
+						playSfx('click')
+						setPoke((n) => n + 1); setChatOpen((o) => !o)
+					}
 				}
 				window.addEventListener('mousemove', move)
 				window.addEventListener('mouseup', up)
@@ -451,6 +631,9 @@ window.__ModuleLoader__.load({
 					},
 					'aria-hidden': 'true', // 默认纯装饰：不进无障碍树、不被读屏念出来
 				},
+				// 常驻注入点：@font-face 是文档级规则，style 在 DOM 即全局生效（气泡/浮层/工作台）。
+				// 不要只放进 WORKSHOP_CSS —— 那个 style 只在工作台打开时才渲染。
+				h('style', null, FONT_FACES),
 				showBubble && snap?.bubble
 					? h(
 							'div',
@@ -464,7 +647,7 @@ window.__ModuleLoader__.load({
 									background: SV.cream,
 									color: SV.ink,
 									border: '2.5px solid ' + SV.ink,
-									boxShadow: '3px 3px 0 rgba(62,42,20,.22)',
+									boxShadow: SHADOW_POP,
 									fontFamily: PIXEL_FONT,
 									fontSize: '13px',
 									lineHeight: 1.6,
@@ -506,6 +689,8 @@ window.__ModuleLoader__.load({
 						// 服务端下发的动作（'/deskpet/state' 的 action 字段）。
 						// 这个字段可能还不存在 —— 缺失就按 null 传，播放器回落到情绪规则。
 						action: snap?.action ?? null,
+						// A1：气泡可见时随 t 推进的表情叠层（HTMLImageElement 或 null）。
+						overlay,
 						onMouseDown,
 						onContextMenu,
 						title: snap?.name ?? '桌宠',
@@ -524,11 +709,11 @@ window.__ModuleLoader__.load({
 								background: SV.paper,
 								color: SV.ink,
 								border: '2px solid ' + SV.ink,
-								boxShadow: '3px 3px 0 rgba(62,42,20,.22)',
+								boxShadow: SHADOW_POP,
 								fontFamily: PIXEL_FONT,
 								fontSize: '13px',
 								padding: '6px 0',
-								borderRadius: '4px',
+								borderRadius: 0, // 星露谷纪律：直角，无圆角
 								minWidth: '180px',
 							},
 						},
@@ -664,7 +849,7 @@ window.__ModuleLoader__.load({
 					background: SV.cream,
 					color: SV.ink,
 					border: '2.5px solid ' + SV.ink,
-					boxShadow: '3px 3px 0 rgba(62,42,20,.22)',
+					boxShadow: SHADOW_POP,
 					fontFamily: PIXEL_FONT,
 					display: 'flex',
 					flexDirection: 'column',
@@ -727,7 +912,7 @@ window.__ModuleLoader__.load({
 						border: '2.5px solid ' + SV.ink,
 						borderRadius: 0,
 						cursor: busy ? 'default' : 'pointer',
-						boxShadow: '2px 2px 0 rgba(62,42,20,.25)',
+						boxShadow: SHADOW_SM,
 					},
 				}, busy ? '…' : '发送'),
 				starting ? h('div', { role: 'status', style: { fontSize: '12px' } }, '正在开启麦克风…') : null,
@@ -833,17 +1018,23 @@ window.__ModuleLoader__.load({
 		 * 眨眼：每 3~7 秒眨一次，130ms。眨眼不是另画一帧（那要重出一整套动作），
 		 *   而是往当前帧上贴两块：肤色盖住瞳孔 + 一条墨线当闭着的眼皮。
 		 */
-		function PixelSprite({ clips, size = 96, mood = 'neutral', dragging = false, poke = 0, action = null, title, onMouseDown, onContextMenu }) {
+		function PixelSprite({ clips, size = 96, mood = 'neutral', dragging = false, poke = 0, action = null, overlay = null, title, onMouseDown, onContextMenu }) {
 			const h = react.createElement
 			const canvasRef = react.useRef(null)
 			// 循环里读的是"当前值"：mood 每几秒变一次、dragging 跟着鼠标变、
 			// action 由服务端 /deskpet/state 下发（可能几秒后才来），
+			// overlay 是气泡表情叠层（可能异步加载完才到位），
 			// 放进闭包就等于把这些值冻结在 effect 建立的那一刻（这里也踩过同样的坑）。
-			const live = react.useRef({ mood, dragging, poke, action })
-			live.current = { mood, dragging, poke, action }
+			const live = react.useRef({ mood, dragging, poke, action, overlay })
+			live.current = { mood, dragging, poke, action, overlay }
 			const st = react.useRef({
 				images: new Map(), clip: '', frame: 0, acc: 0, last: 0,
 				oneShot: null, oneShotUntil: 0, poke: 0, nextBlink: 0, blinkUntil: 0,
+				// B 档拟人小动作（不做视线追踪，绝不读鼠标位置）：
+				//   lastIdleStartedAt  最近一次进入平静 idle 的时刻——用来数"发呆多久"；
+				//   stretchAt / stretchUntil / nextStretchAt  罕见耸肩的触发点与冷却；
+				//   breathingY          当前呼吸偏移（0 或 1，整数像素）。
+				lastIdleStartedAt: 0, stretchAt: 0, stretchUntil: 0, nextStretchAt: 0, breathingY: 0,
 			})
 
 			// 预载所有帧（dataURL → Image）。没加载完之前那一格先空着，等下一帧再画。
@@ -911,9 +1102,18 @@ window.__ModuleLoader__.load({
 					if (!img) return
 					ctx.clearRect(0, 0, 32, 32)
 					ctx.imageSmoothingEnabled = false
-					ctx.drawImage(img, 0, 0, 32, 32)
 
-					// 眨眼：到点了就在当前帧上贴色块
+					// B 档：呼吸 + 发呆耸肩，都是整只精灵的整数像素竖直位移。
+					// 只在平静 idle 生效，走路 / 一次性动作一律不偏移。
+					let dy = 0
+					try {
+						dy = pixelIdleOffset(s2, l, now, s2.clip) + pixelStretchOffset(s2, l, now, s2.clip)
+					} catch (_) {
+						dy = 0
+					}
+					ctx.drawImage(img, 0, dy, 32, 32)
+
+					// 眨眼：到点了就在当前帧上贴色块（眨眼色块跟随身体一起偏移）
 					if (!s2.nextBlink) s2.nextBlink = now + 2200 + Math.random() * 3600
 					if (now >= s2.nextBlink && !s2.blinkUntil) {
 						s2.blinkUntil = now + 130
@@ -924,8 +1124,24 @@ window.__ModuleLoader__.load({
 						for (const p of patches) {
 							if (!p || !Array.isArray(p.color)) continue
 							ctx.fillStyle = 'rgb(' + p.color.join(',') + ')'
-							ctx.fillRect(p.x, p.y, p.w, p.h)
+							ctx.fillRect(p.x, p.y + dy, p.w, p.h)
 						}
+					}
+
+					// B 档：困倦时右上角画 Zzz（1px 墨色小 Z，依次冒出）。
+					// 与底帧同画布坐标，不跟呼吸位移；别的情绪一点都不画。
+					drawPixelZzz(ctx, l, now)
+
+					// A1：气泡表情叠层画在底帧和眨眼之上。透明区域不会盖住身体。
+					// 加载失败 / 服务端没接上就跳过，绝不让底帧渲染崩掉。
+					try {
+						const ov = l.overlay
+						if (ov && ov.complete && ov.naturalWidth) {
+							ctx.imageSmoothingEnabled = false
+							ctx.drawImage(ov, 0, 0, 32, 32)
+						}
+					} catch (_) {
+						/* 坏图 / 没加载完：忽略，继续画底帧 */
 					}
 				}
 			}, [clips])
@@ -941,6 +1157,104 @@ window.__ModuleLoader__.load({
 					filter: 'drop-shadow(0 4px 10px rgba(0,0,0,.28))',
 				},
 			})
+		}
+
+		/**
+		 * B 档拟人小动作——都是**程序化**的，不依赖新帧、不读鼠标位置。
+		 *
+		 * 1) 呼吸：只有平静 idle（无服务端 action、没被拖、没在播一次性动作）
+		 *    才做。sin 周期 3.2s，偏移 0..1px（整数像素），像慢慢起伏的胸口。
+		 *    任何非 idle 状态一来就归零，绝不让走路/一次性动作错位。
+		 * 2) 耸肩（stretch）：发呆够久（>=45s）才来一次，整只精灵上移 1px、
+		 *    约 600ms 后落回；之后至少冷却 60s。用位移而不是新画手脚，
+		 *    是因为底帧身体几何我们看不见——贴图补丁很容易盖脸/错位，
+		 *    1px 位移是跟呼吸同款的安全整数变换，像素风也不违和。
+		 * 3) Zzz：tired 情绪或 sleep/tired 动作才画，右上角 3×3 的小 Z，
+		 *    依次淡入（按像素显隐，不用透明度），周期 ~2.5s，绝不盖脸。
+		 *
+		 * 三段全是算术 + fillRect，包在 try/catch 之外也不会让底帧崩掉：
+		 * 每个 helper 自己 return 正常值，坏输入最多让效果不出现。
+		 */
+
+		// 呼吸 / 耸肩共用的竖直偏移：返回整数 0..1（耸肩时 0..-1）。
+		// 只有 calm idle 才允许呼吸；耸肩是一次性短位移，独立于 idle 判定。
+		function pixelIdleOffset(s, l, now, clip) {
+			let y = 0
+			const act = typeof l?.action === 'string' ? l.action.trim() : ''
+			const calmIdle = clip === 'idle_down' && !act && !l?.dragging &&
+				!(s.oneShot && now < s.oneShotUntil)
+			try {
+				if (calmIdle) {
+					// 3.2s 一个周期；sin → [0,1]，四舍五入到整像素（0 或 1）。
+					const wave = (Math.sin((now / 3200) * Math.PI * 2) + 1) / 2
+					y = wave >= 0.5 ? 1 : 0
+				}
+			} catch (_) {
+				y = 0
+			}
+			s.breathingY = y
+			return y
+		}
+
+		// 发呆耸肩：返回本次要叠加的额外竖直偏移（0 或 -1）。
+		// 只在平静 idle、且距上次交互/动作变更 >= 45s 时触发一次，
+		// 持续 ~600ms，之后冷却 >= 60s。任何非 idle 立刻清零。
+		function pixelStretchOffset(s, l, now, clip) {
+			const act = typeof l?.action === 'string' ? l.action.trim() : ''
+			const calmIdle = clip === 'idle_down' && !act && !l?.dragging &&
+				!(s.oneShot && now < s.oneShotUntil)
+			try {
+				if (!calmIdle) {
+					// 非 idle：结束任何进行中的耸肩，重新开始计发呆时间。
+					s.stretchUntil = 0
+					s.lastIdleStartedAt = now
+					return 0
+				}
+				if (!s.lastIdleStartedAt) s.lastIdleStartedAt = now
+				// poke 变化意味着"刚互动过"：重新计发呆时间。
+				if (s.poke !== l?.poke) s.lastIdleStartedAt = now
+				if (s.stretchUntil && now < s.stretchUntil) return -1
+				if (s.stretchUntil && now >= s.stretchUntil) s.stretchUntil = 0
+				if (!s.nextStretchAt) s.nextStretchAt = now + 45000
+				if (now >= s.nextStretchAt && now - s.lastIdleStartedAt >= 45000) {
+					s.stretchUntil = now + 600
+					s.stretchAt = now
+					s.nextStretchAt = now + 60000
+					return -1
+				}
+			} catch (_) {
+				return 0
+			}
+			return 0
+		}
+
+		// Zzz：3×3 像素 Z，按顺序出现（第 0/1/2 个），周期 2.5s。
+		// 只在 tired 情绪 / sleep、tired 动作下画；别的 mood 一点都不画。
+		function drawPixelZzz(ctx, l, now) {
+			const mood = l?.mood
+			const act = typeof l?.action === 'string' ? l.action.trim().toLowerCase() : ''
+			const sleeping = mood === 'tired' || act === 'sleep' || act === 'tired'
+			if (!sleeping) return
+			try {
+				ctx.fillStyle = 'rgb(62,42,20)' // SV.ink 的 rgb 写法，1px 墨色
+				// Z 的像素模板：顶横 3px、斜线、底横 3px，围在 3×3 格里。
+				const glyphs = [
+					{ ox: 21, oy: 3, w: 2 },  // 小 Z
+					{ ox: 25, oy: 5, w: 2 },  // 中 Z
+					{ ox: 29, oy: 7, w: 2 },  // 大 Z（右下，不盖脸）
+				]
+				const phase = ((now % 2500) / 2500) * glyphs.length // 0..3
+				for (let i = 0; i < glyphs.length; i++) {
+					// 每个 Z 在自己那 1/3 周期里显示，其余时间隐藏 → "依次冒出"。
+					if (phase < i || phase >= i + 1) continue
+					const g = glyphs[i]
+					ctx.fillRect(g.ox, g.oy, g.w, 1)             // 顶横
+					ctx.fillRect(g.ox + g.w - 1, g.oy + 1, 1, 1) // 斜线中段
+					ctx.fillRect(g.ox, g.oy + 2, g.w, 1)         // 底横
+				}
+			} catch (_) {
+				/* 坏 ctx / 坏数值：Zzz 不出现，底帧照常 */
+			}
 		}
 
 		/**
@@ -2856,7 +3170,7 @@ window.__ModuleLoader__.load({
 			fieldHint: { fontSize: 12, color: SV.muted, marginTop: 2, lineHeight: 1.55 },
 			fieldControl: { flex: '0 0 auto', display: 'flex', alignItems: 'center', paddingTop: 2 },
 			input: { fontSize: 13, padding: '5px 8px', borderRadius: 0, border: '2px solid ' + SV.ink, background: SV.paper, color: SV.ink, minWidth: 200, fontFamily: PIXEL_FONT },
-			btn: { fontSize: 13, padding: '6px 14px', borderRadius: 0, border: '2px solid ' + SV.ink, background: SV.paper, color: SV.ink, cursor: 'pointer', fontFamily: PIXEL_FONT, boxShadow: '2px 2px 0 rgba(62,42,20,.25)' },
+			btn: { fontSize: 13, padding: '6px 14px', borderRadius: 0, border: '2px solid ' + SV.ink, background: SV.paper, color: SV.ink, cursor: 'pointer', fontFamily: PIXEL_FONT, boxShadow: SHADOW_SM },
 			btnPrimary: { borderColor: SV.ink, background: SV.grass, color: SV.ink },
 			hint: { fontSize: 13, color: SV.muted },
 			error: { fontSize: 13, color: '#a33', padding: '8px 10px', borderRadius: 0, border: '2px solid #a33', background: '#f6e2d8', marginBottom: 12, lineHeight: 1.55, fontFamily: PIXEL_FONT },
@@ -3099,6 +3413,8 @@ window.__ModuleLoader__.load({
 	exports.internals = Object.freeze({
 		PetOverlay, PixelPet, PixelSprite, pickPixelClip, ChatBox, SettingsPanel, ImportPanel, ClaimsPanel, ProfilePanel, InterviewPanel, DiaryPanel, MemoryPanel, BackupPanel, Field, moodColor, clamp, speak, createRecognizer,
 		AppearanceEditor, StatusPanel, DeskpetTheme, GrowthPanel, Workbench, WorkbenchPet,
+		// A1/A2：两个 renderer 共用的表情叠层 hook 和小音效播放器。
+		playSfx, unlockSfx, useExpressionOverlay, expressionUrl,
 		getPixelAppearance: () => pixelAppearance, refreshPixelAppearance,
 	})
 		return module.exports

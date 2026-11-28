@@ -82,6 +82,14 @@ import {
 import { createContext, pushContext, renderContext, serializeContext, deserializeContext } from './src/core/context.js'
 import { decodePng } from './src/core/png.js'
 import { encodePng } from './src/core/png-encode.js'
+// A 接线：把表情内核经 HTTP 暴露给前端；把策划过的 CC0 音效以字节流供前端 <audio> 用。
+// 全部走纯内核函数（零 DOM），Node 侧可直接调用。
+import { composeOverlay, textToVisemes, mixVisemes } from './src/core/expression/index.js'
+// visemesAt 只从 visemes.js 导出，expression/index.js 的出口里没有它。
+import { visemesAt } from './src/core/expression/visemes.js'
+import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import path from 'node:path'
 import { assembleCharacter, assembleClips } from './src/core/portrait.js'
 import {
   quantize, renderBeads, parseBlueprint, MARD221, beadStats, TRANSPARENT, mergeSimilar, removeStray,
@@ -106,6 +114,43 @@ const WHISPER_TIMEOUT_MS = 30_000
 /** 日记 / 抽承诺这类要读完整输出的，给更长的上限。 */
 const DIARY_TIMEOUT_MS = 60_000
 const WHISPER_INSTRUCTION = '随便说一句日常碎碎念，一句就好，20 字以内。'
+
+// ── A 接线：表情 / 音效 HTTP 端点的常量 ─────────────────────────────────
+// 白名单即边界：任何用户输入都只能用来"选一个已知值"，绝不拼进路径。
+const EXPRESSION_MOODS = new Set(['neutral', 'happy', 'excited', 'down', 'tired', 'hurt'])
+// axes 是 emotion.js 的 11 条情绪轴；数值钳到 -2..2 交给内核再夹一次。
+const EXPRESSION_AXES = new Set([
+  'connection', 'pride', 'valence', 'arousal', 'immersion',
+  'warmth', 'trust', 'longing', 'hurt', 'curiosity', 'fatigue',
+])
+// SFX 路由只认这 8 个键 → 文件名（相对 assets/audio/curated/）。
+// 键 → 文件名是唯一映射，url 里的任何片段都不参与路径拼接。
+const SFX_FILES = Object.freeze({
+  click: 'click.ogg',
+  coin: 'coin.wav',
+  level: 'level.wav',
+  hurt: 'hurt.wav',
+  step: 'step.ogg',
+  sleep: 'sleep.ogg',
+  blip: 'blip.ogg',
+  confirm: 'confirm.ogg',
+})
+const SFX_TYPES = Object.freeze({ '.ogg': 'audio/ogg', '.wav': 'audio/wav', '.mp3': 'audio/mpeg' })
+// C 档字体：GET /deskpet/font/<key> 只认这 6 个键 → 文件名（相对 assets/fonts/）。
+// 键 → 文件名是唯一映射，url 里的任何片段都不参与路径拼接；详见 assets/fonts/MANIFEST.md。
+const FONT_FILES = Object.freeze({
+  fusion: 'fusion-pixel-12px-sc.woff2',
+  zlabs: 'zlabs-pixel-12px-cn.woff2',
+  zpix: 'zpix-12px.woff2', // ⚠️ 自定义授权：个人/教育免费，商用收费
+  silkscreen: 'silkscreen-regular.ttf',
+  pressstart: 'press-start-2p-regular.ttf',
+  vt323: 'vt323-regular.ttf',
+})
+const FONT_TYPES = Object.freeze({ '.woff2': 'font/woff2', '.ttf': 'font/ttf' })
+// 模块所在目录：音效 / 字体资源随插件一起发布，路径永远从模块位置解析，不看 cwd。
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url))
+const SFX_DIR = path.join(MODULE_DIR, 'assets', 'audio', 'curated')
+const FONT_DIR = path.join(MODULE_DIR, 'assets', 'fonts')
 
 export const Config = Schema.object({
   petName: Schema.string().default('小桌宠').description('桌宠的名字').extra('volatile', true),
@@ -1664,6 +1709,107 @@ export function apply(ctx, config = {}, options = {}) {
           if (url.pathname.endsWith('/state')) {
             res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
             res.end(JSON.stringify(currentState()))
+            return
+          }
+          // ── A 接线：表达式贴纸 → dataURL ─────────────────────────────
+          // GET /deskpet/expression?mood=&text=&t=&axes=
+          // 纯函数渲染：不落盘、不读文件，任何异常都退化成 {image:null}（200），
+          // 前端拿到空图就继续用原来的像素画，绝不让气泡因为一个贴纸而 500。
+          if (url.pathname === '/deskpet/expression' && req.method === 'GET') {
+            const json = (payload) => {
+              res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+              res.end(JSON.stringify(payload))
+            }
+            try {
+              const q = url.searchParams
+              const rawMood = String(q.get('mood') ?? 'neutral')
+              const mood = EXPRESSION_MOODS.has(rawMood) ? rawMood : 'neutral'
+              const text = String(q.get('text') ?? '').slice(0, 200)
+              const rawT = Number(q.get('t') ?? 0)
+              const t = Number.isFinite(rawT) ? Math.min(600, Math.max(0, rawT)) : 0
+              let axes = null
+              const rawAxes = q.get('axes')
+              if (rawAxes && rawAxes.length <= 2048) {
+                try {
+                  const parsed = JSON.parse(rawAxes)
+                  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                    const clean = {}
+                    for (const k of EXPRESSION_AXES) {
+                      const v = Number(parsed[k])
+                      if (Number.isFinite(v)) clean[k] = Math.min(2, Math.max(-2, v))
+                    }
+                    if (Object.keys(clean).length) axes = clean
+                  }
+                } catch { /* axes 不是合法 JSON：忽略，用 mood 兜底 */ }
+              }
+              // visemesAt 返回权重表；mixVisemes 把它变成 paintViseme 能直接画的几何对象。
+              let viseme = null
+              let visemeName = 'sil'
+              if (text) {
+                const tl = textToVisemes(text)
+                if (tl.segments.length) {
+                  const weights = visemesAt(tl.segments, t)
+                  let best = 0
+                  for (const [k, v] of Object.entries(weights)) {
+                    if (v > best) { best = v; visemeName = k }
+                  }
+                  if (best > 0) viseme = mixVisemes(weights)
+                }
+              }
+              const rgba = composeOverlay({ mood, axes, viseme, level: 1, t })
+              const b64 = encodePng(32, 32, rgba).toString('base64')
+              json({ image: `data:image/png;base64,${b64}`, viseme: visemeName, at: Date.now() })
+            } catch {
+              json({ image: null, at: Date.now() })
+            }
+            return
+          }
+          // ── A 接线：策划过的 CC0 音效字节流 ───────────────────────────
+          // GET /deskpet/sfx/<key>  key ∈ click|coin|level|hurt|step|sleep|blip|confirm
+          // 路径只从白名单值拼出，用户输入仅用于查表；未知键 / 文件缺失一律 404。
+          if (url.pathname.startsWith('/deskpet/sfx/') && req.method === 'GET') {
+            const key = url.pathname.slice('/deskpet/sfx/'.length)
+            const filename = Object.prototype.hasOwnProperty.call(SFX_FILES, key) ? SFX_FILES[key] : null
+            if (!filename) {
+              res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+              res.end(JSON.stringify({ ok: false }))
+              return
+            }
+            const type = SFX_TYPES[path.extname(filename).toLowerCase()] ?? 'application/octet-stream'
+            let bytes
+            try {
+              bytes = await readFile(path.join(SFX_DIR, filename))
+            } catch {
+              res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+              res.end(JSON.stringify({ ok: false }))
+              return
+            }
+            res.writeHead(200, { 'content-type': type, 'cache-control': 'public, max-age=86400' })
+            res.end(bytes)
+            return
+          }
+          // ── C 档字体：像素字体字节流供前端 @font-face ───────────────
+          // GET /deskpet/font/<key>  key ∈ fusion|zlabs|zpix|silkscreen|pressstart|vt323
+          // 路径只从白名单值拼出，用户输入仅用于查表；未知键 / 文件缺失一律 JSON 404。
+          if (url.pathname.startsWith('/deskpet/font/') && req.method === 'GET') {
+            const key = url.pathname.slice('/deskpet/font/'.length)
+            const filename = Object.prototype.hasOwnProperty.call(FONT_FILES, key) ? FONT_FILES[key] : null
+            if (!filename) {
+              res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+              res.end(JSON.stringify({ ok: false }))
+              return
+            }
+            const type = FONT_TYPES[path.extname(filename).toLowerCase()] ?? 'application/octet-stream'
+            let bytes
+            try {
+              bytes = await readFile(path.join(FONT_DIR, filename))
+            } catch {
+              res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+              res.end(JSON.stringify({ ok: false }))
+              return
+            }
+            res.writeHead(200, { 'content-type': type, 'cache-control': 'public, max-age=604800' })
+            res.end(bytes)
             return
           }
           // ── 状态面板汇总（D3，供前端状态页一次拉全）────────────────

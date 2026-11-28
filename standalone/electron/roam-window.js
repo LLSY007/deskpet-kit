@@ -46,6 +46,8 @@
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 
+const warn = (msg) => console.error(msg)
+
 /** 默认刷新间隔（ms）。约 30fps 足够，桌宠移动也不需要更快。 */
 const DEFAULT_TICK_MS = 33
 
@@ -54,6 +56,22 @@ const MAX_DT_MS = 200
 
 /** 判定"窗口被谁挪动了"的像素阈值。 */
 const DRAG_EPSILON_PX = 1
+
+/**
+ * 把一整块显示器可用区收缩成"右侧 1/4"（用户要求：别满屏乱跑打扰人）。
+ * 纯函数，不改入参；main.js 初始化 bounds 和 resolveArea() 换屏重算共用同一条规则。
+ * @param {{x:number,y:number,width:number,height:number}} area
+ * @returns {{x:number,y:number,width:number,height:number}|null}
+ */
+function rightQuarterArea(area) {
+  if (!area || !Number.isFinite(area.width) || !Number.isFinite(area.height)) return null
+  return {
+    x: area.x + area.width * 3 / 4,
+    y: area.y,
+    width: area.width / 4,
+    height: area.height,
+  }
+}
 
 /**
  * 造一个漫游控制器。
@@ -69,6 +87,9 @@ const DRAG_EPSILON_PX = 1
  * @param {(reason:string) => void} [options.onResume] 控制器恢复时的回调（给宿主上报用）
  * @param {number} [options.tickMs]   刷新间隔
  * @param {number} [options.userGraceMs] 用户拖动之后安静多久
+ * @param {(area:object) => object|null} [options.regionTransform]
+ *        活动区变换回调：resolveArea() 拿到显示器 workArea 后先过一遍它再交给 roam.setBounds。
+ *        例如宿主传 rightQuarterArea，把范围限制在屏幕右侧 1/4；不传则原样使用。
  * @param {boolean} [options.enablePeekOverhang] 探头时是否把窗口真的探出屏幕外
  * @param {number} [options.peekOverhang] 探出多少像素（缺省用漫游参数的）
  * @param {() => Array<{x:number,y:number,width:number,height:number}>} [options.getObstacles]
@@ -126,31 +147,45 @@ function createRoamController(options = {}) {
     return true
   }
 
+  /** resolveArea() 取到的显示器区域先过一遍宿主的变换（如右侧 1/4 收缩）。 */
+  const regionTransform = typeof options.regionTransform === 'function' ? options.regionTransform : null
+
   /** 窗口当前在哪个显示器的可用区域里。 */
   function resolveArea() {
     if (!screenApi) return null
     const rect = typeof win.getBounds === 'function' ? win.getBounds() : null
     const displays =
       typeof screenApi.getAllDisplays === 'function' ? screenApi.getAllDisplays() || [] : []
+    let area = null
     if (rect && displays.length) {
       const cx = rect.x + rect.width / 2
       const cy = rect.y + rect.height / 2
       const hit = displays.find((d) => {
-        const area = d.workArea || d.bounds
-        if (!area) return false
-        return cx >= area.x && cx <= area.x + area.width && cy >= area.y && cy <= area.y + area.height
+        const a = d.workArea || d.bounds
+        if (!a) return false
+        return cx >= a.x && cx <= a.x + a.width && cy >= a.y && cy <= a.y + a.height
       })
-      if (hit) return hit.workArea || hit.bounds
+      if (hit) area = hit.workArea || hit.bounds
     }
-    if (rect && typeof screenApi.getDisplayMatching === 'function') {
+    if (!area && rect && typeof screenApi.getDisplayMatching === 'function') {
       const d = screenApi.getDisplayMatching(rect)
-      if (d) return d.workArea || d.bounds
+      if (d) area = d.workArea || d.bounds
     }
-    if (displays.length) {
+    if (!area && displays.length) {
       const d = displays[0]
-      return d.workArea || d.bounds
+      area = d.workArea || d.bounds
     }
-    return null
+    if (!area) return null
+    // 宿主传了变换就套上（右侧 1/4 规则换屏后依然生效）；变换出错不能影响漫游主体。
+    if (regionTransform) {
+      try {
+        const transformed = regionTransform(area)
+        if (transformed) return transformed
+      } catch (error) {
+        warn(`[deskpet] regionTransform 失败，沿用原区域：${error?.message ?? error}`)
+      }
+    }
+    return area
   }
 
   function sameArea(a, b) {
@@ -270,13 +305,20 @@ function createRoamController(options = {}) {
     if (running) return controller
     running = true
     lastTickAt = now()
-    const rect = typeof win.getBounds === 'function' ? win.getBounds() : null
-    if (rect) {
-      expected = { x: rect.x, y: rect.y }
-      roam.setPosition && roam.setPosition({ x: rect.x, y: rect.y }, { updateHome: true })
-    }
+    // 先定活动区（含宿主的 regionTransform），窗口落在区外时会被 clamp 进来。
     currentArea = resolveArea()
     if (currentArea) roam.setBounds && roam.setBounds(currentArea)
+    const rect = typeof win.getBounds === 'function' ? win.getBounds() : null
+    if (rect) {
+      const snap = roam.setPosition && roam.setPosition({ x: rect.x, y: rect.y }, { updateHome: true })
+      if (snap && snap.position) {
+        // 把 clamp 后的位置立刻写回窗口并同步 expected：
+        // 否则 expected 还是区外的旧位置，第一拍（哪怕已经暂停）会多写一次 setPosition。
+        applyPosition(snap)
+      } else {
+        expected = { x: rect.x, y: rect.y }
+      }
+    }
     timerId = timer.setInterval(tick, tickMs)
     return controller
   }
@@ -373,6 +415,7 @@ module.exports = {
   createRoamController,
   startRoaming,
   roamModuleCandidates,
+  rightQuarterArea,
   DEFAULT_TICK_MS,
   MAX_DT_MS,
 }
