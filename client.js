@@ -30,6 +30,9 @@ window.__ModuleLoader__.load({
 		const BUBBLE_MS = 5000
 		const POS_KEY = 'deskpet:position'
 		const PIXEL_IMAGE_KEY = 'deskpet:pixel-image'
+		// 音量面板：只控制桌宠的小音效（SFX），与 TTS 朗读（speak / enableTTS）完全无关。
+		const SFX_VOLUME_KEY = 'deskpet:sfx-volume'
+		const SFX_MUTED_KEY = 'deskpet:sfx-muted'
 		const PIXEL_IMAGE_URL = '/deskpet/appearance/pixel'
 
 		// 气泡到期时间：普通气泡用后端 durationMs 或默认 BUBBLE_MS；
@@ -40,6 +43,80 @@ window.__ModuleLoader__.load({
 			if (entry.kind === 'ask') return Infinity
 			const duration = Number(entry.durationMs)
 			return Date.now() + (duration > 0 ? duration : BUBBLE_MS)
+		}
+
+		// ── SFX 音量 / 静音状态 ─────────────────────────────────────────
+		// 只影响 playSfx 的小音效，绝不碰 TTS 的 speak()/enableTTS 路径。
+		// 模块级缓存 + 惰性读：启动时读一次；隐私模式 localStorage 抛异常时回默认值，
+		// 写回失败只影响持久化，本次运行内的音量/静音仍然生效。
+		let sfxVolumeLoaded = false
+		let sfxVolumeValue = 0.5
+		let sfxMutedLoaded = false
+		let sfxMutedValue = false
+		const sfxListeners = new Set()
+
+		function loadSfxVolume() {
+			if (sfxVolumeLoaded) return sfxVolumeValue
+			sfxVolumeLoaded = true
+			try {
+				const raw = localStorage.getItem(SFX_VOLUME_KEY)
+				if (raw !== null && raw !== '') {
+					const n = Number(raw)
+					// NaN / 非数字回默认 0.5；有效值钳到 0..1。
+					sfxVolumeValue = Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0.5
+				}
+			} catch {
+				/* 隐私模式下 localStorage 会抛 */
+			}
+			return sfxVolumeValue
+		}
+
+		function loadSfxMuted() {
+			if (sfxMutedLoaded) return sfxMutedValue
+			sfxMutedLoaded = true
+			try {
+				const raw = localStorage.getItem(SFX_MUTED_KEY)
+				sfxMutedValue = raw === '1' || raw === 'true'
+			} catch {
+				/* 隐私模式下 localStorage 会抛 */
+			}
+			return sfxMutedValue
+		}
+
+		function getSfxVolume() {
+			return loadSfxVolume()
+		}
+
+		function setSfxVolume(v) {
+			const n = Number(v)
+			const next = Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0.5
+			sfxVolumeLoaded = true
+			sfxVolumeValue = next
+			try {
+				localStorage.setItem(SFX_VOLUME_KEY, String(next))
+			} catch {
+				/* 持久化失败不影响本次运行 */
+			}
+			for (const fn of sfxListeners) {
+				try { fn() } catch { /* 单个订阅者异常不阻断其他订阅者 */ }
+			}
+		}
+
+		function getSfxMuted() {
+			return loadSfxMuted()
+		}
+
+		function setSfxMuted(b) {
+			sfxMutedLoaded = true
+			sfxMutedValue = Boolean(b)
+			try {
+				localStorage.setItem(SFX_MUTED_KEY, sfxMutedValue ? '1' : '0')
+			} catch {
+				/* 持久化失败不影响本次运行 */
+			}
+			for (const fn of sfxListeners) {
+				try { fn() } catch { /* 单个订阅者异常不阻断其他订阅者 */ }
+			}
 		}
 
 		// TTS：用系统自带的 speechSynthesis 念气泡文字，不联网、不花钱。
@@ -92,6 +169,8 @@ window.__ModuleLoader__.load({
 			}
 		}
 		function playSfx(key) {
+			// 音量面板门禁：静音或音量为 0 时直接不发声（TTS 朗读不受此影响）。
+			if (getSfxMuted() || getSfxVolume() <= 0) return
 			try {
 				const ctx = getSfxContext()
 				if (!ctx || !sfxReady) return // 没用户手势前不发声
@@ -107,7 +186,7 @@ window.__ModuleLoader__.load({
 					.then((decoded) => {
 						const src = ctx.createBufferSource()
 						const gain = ctx.createGain()
-						gain.gain.value = 0.18
+						gain.gain.value = 0.36 * getSfxVolume() // 默认 0.5 → 0.18，保持原听感；1.0 → 0.36 不刺耳
 						src.buffer = decoded
 						src.connect(gain)
 						gain.connect(ctx.destination)
@@ -402,8 +481,8 @@ window.__ModuleLoader__.load({
 		let pixelAppearance = readPixelAppearance()
 		let pixelRevision = 0
 
-		// 右键菜单七项（顺序即显示顺序）
-		const MENU_ITEMS = ['聊天', '看档案', '看日记', '撤销记录', '换形象', '设置', '让它说说最近想起什么']
+		// 右键菜单八项（顺序即显示顺序）
+		const MENU_ITEMS = ['聊天', '看档案', '看日记', '撤销记录', '换形象', '设置', '🔈 音量', '让它说说最近想起什么']
 
 		// 模块级信号总线：右键菜单 → SettingsPanel 定位某个分组。
 		// 二者都在同一个 client.js 模块里，共享这个单例即可互通，无需宿主导航 API。
@@ -510,6 +589,8 @@ window.__ModuleLoader__.load({
 			const [, force] = react.useReducer((n) => n + 1, 0)
 			// A6 对话输入框：点击立绘（不拖拽）弹出，再点收起。
 			const [chatOpen, setChatOpen] = react.useState(false)
+			// 音量面板：右键菜单「🔈 音量」打开，只控制 SFX。
+			const [volumeOpen, setVolumeOpen] = react.useState(false)
 
 			react.useEffect(() => subscribe(force), [])
 			react.useEffect(() => {
@@ -615,6 +696,7 @@ window.__ModuleLoader__.load({
 				撤销记录: () => { setMenu(null); uiBus.emit({ type: 'open-panel', group: 'persona', panel: 'claims' }) },
 				换形象: () => { setMenu(null); uiBus.emit({ type: 'open-panel', group: 'shape', panel: 'shape' }) },
 				设置: () => { setMenu(null); uiBus.emit({ type: 'open-panel', panel: 'settings' }) },
+				'🔈 音量': () => { setMenu(null); setVolumeOpen(true) },
 				'让它说说最近想起什么': () => void reminisce(),
 			}
 
@@ -730,6 +812,86 @@ window.__ModuleLoader__.load({
 						),
 					)
 					: null,
+				// 音量面板：zIndex 250 高于右键菜单 200，贴着桌宠定位。
+				volumeOpen
+					? h(SfxVolumePanel, { onClose: () => setVolumeOpen(false), pos: state.pos })
+					: null,
+			)
+		}
+
+		/**
+		 * 小音效（SFX）音量面板。星露谷木框风格，贴着桌宠浮层显示。
+		 * 只控制 SFX，与 TTS 朗读无关。自身订阅 sfxListeners，拖动滑块/切换静音实时重渲染。
+		 */
+		function SfxVolumePanel({ onClose, pos }) {
+			const h = react.createElement
+			const anchor = pos ?? { right: 24, bottom: 120 }
+			const [, setTick] = react.useState(0)
+			react.useEffect(() => {
+				const bump = () => setTick((t) => t + 1)
+				sfxListeners.add(bump)
+				return () => sfxListeners.delete(bump)
+			}, [])
+			const vol = getSfxVolume()
+			const muted = getSfxMuted()
+			const pct = Math.round(vol * 100)
+			const btn = {
+				fontSize: 13,
+				padding: '6px 14px',
+				borderRadius: 0,
+				border: '2px solid ' + SV.ink,
+				background: SV.paper,
+				color: SV.ink,
+				cursor: 'pointer',
+				fontFamily: PIXEL_FONT,
+				boxShadow: SHADOW_SM,
+			}
+			return h(
+				'div',
+				{
+					key: 'sfx-volume-panel',
+					style: {
+						position: 'fixed',
+						right: clamp(anchor.right, 0, 400) + 'px',
+						bottom: clamp(anchor.bottom + 120, 0, 500) + 'px',
+						zIndex: 250,
+						pointerEvents: 'auto',
+						width: '240px',
+						padding: '12px 14px',
+						background: SV.cream,
+						color: SV.ink,
+						border: '2px solid ' + SV.ink,
+						outline: '2px solid ' + SV.outer,
+						boxShadow: SHADOW_POP,
+						borderRadius: 0,
+						fontFamily: PIXEL_FONT,
+						fontSize: '13px',
+					},
+				},
+				h('div', { style: { fontWeight: 700, marginBottom: 10 } }, '音量'),
+				h('input', {
+					type: 'range',
+					min: '0',
+					max: '100',
+					step: '1',
+					value: pct,
+					onChange: (e) => setSfxVolume(Number(e.target.value) / 100),
+					style: { width: '100%', accentColor: SV.wood },
+				}),
+				h('div', { style: { marginTop: 6, color: SV.muted } }, pct + '%'),
+				h('label', { style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 10 } },
+					h('input', {
+						type: 'checkbox',
+						checked: muted,
+						onChange: (e) => setSfxMuted(e.target.checked),
+					}),
+					'静音'),
+				h('div', { style: { display: 'flex', gap: 8, marginTop: 12 } },
+					h('button', {
+						style: btn,
+						onClick: () => { unlockSfx(); playSfx('blip') },
+					}, '试听'),
+					h('button', { style: btn, onClick: onClose }, '关闭')),
 			)
 		}
 
@@ -3415,6 +3577,8 @@ window.__ModuleLoader__.load({
 		AppearanceEditor, StatusPanel, DeskpetTheme, GrowthPanel, Workbench, WorkbenchPet,
 		// A1/A2：两个 renderer 共用的表情叠层 hook 和小音效播放器。
 		playSfx, unlockSfx, useExpressionOverlay, expressionUrl,
+		// SFX 音量面板：只控制小音效，与 TTS 朗读无关。renderer.js 按这些名字消费。
+		getSfxVolume, setSfxVolume, getSfxMuted, setSfxMuted, SfxVolumePanel,
 		getPixelAppearance: () => pixelAppearance, refreshPixelAppearance,
 	})
 		return module.exports
